@@ -43,3 +43,6 @@
 #define kPublisherStr "Krzysztof Kowalczyk"
 
 #define kAppName "SumatraPDF"
+// marks this fork in the title bar and About, so it can't be mistaken for the
+// official build. kAppName stays: it names the settings, install and registry
+#define kBuildTag "custom"

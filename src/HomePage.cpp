@@ -242,7 +242,7 @@ void SetPromoString(Str s) {
 }
 
 static TempStr GetAppVersionTemp() {
-    TempStr s = str::DupTemp(StrL("v" CURR_VERSION_STRA));
+    TempStr s = str::DupTemp(StrL("v" CURR_VERSION_STRA "-" kBuildTag));
     if (IsProcess64()) {
         s = str::JoinTemp(s, StrL(" 64-bit"));
     } else {
@@ -260,7 +260,7 @@ static TempStr AboutVersionLineTemp() {
     Str built = StrL(__DATE__ " " __TIME__);
     // without the seconds
     built.len = std::max(0, len(built) - 3);
-    return fmt("%s %s, built %s", StrL(CURR_VERSION_STRA), bits, built);
+    return fmt("%s %s, built %s", StrL(CURR_VERSION_STRA "-" kBuildTag), bits, built);
 }
 
 constexpr Color kCol1 = MkRgb(196, 64, 50);
