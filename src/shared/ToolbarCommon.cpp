@@ -428,10 +428,16 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {gIconRotateLeft, CmdRotateLeft, TrN("Rotate &Left")},
     {gIconRotateRight, CmdRotateRight, TrN("Rotate &Right")},
     {gIconZoomOut, CmdZoomOut, TrN("Zoom Out")},
+    // text button showing the current zoom, e.g. "125%"; see UpdateToolbarZoomText()
+    {nullptr, CmdZoomCustom, TrN("Zoom"), {}, true},
     {gIconZoomIn, CmdZoomIn, TrN("Zoom In")},
     {nullptr, 0, {}}, // separator
     {gIconSearch, CmdFindFirst, TrN("Find")},
     {nullptr, 0, {}}, // separator
+    // one-click tools; hidden while the Edit PDF row (which has them all) is shown
+    {gIconAnnotHighlightBrush, CmdAnnotationHighlightBrush, TrN("Highlighter: select text to highlight it")},
+    {gIconAnnotInk, CmdCreateAnnotInk, TrN("Ink")},
+    {gIconAnnotFreeText, CmdCreateAnnotFreeText, TrN("Free Text")},
     {gIconEditAnnotations, CmdToggleEditPDF, TrN("Edit PDF")},
 };
 

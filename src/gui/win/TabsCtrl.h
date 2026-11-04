@@ -9,6 +9,7 @@
 constexpr int kTabMinDx = 100;
 
 struct TabsCtrl;
+struct Pixmap;
 struct TabInfo;
 struct TabCtrl;
 struct TabsPlusBtn;
@@ -29,6 +30,8 @@ struct TabInfo {
     bool isError = false;
     // as wide as its label plus margins, with no room for a close button (Home)
     bool fitToLabel = false;
+    // SVG drawn instead of the text (the Home tab's house); text stays the name
+    const char* svgIcon = nullptr;
     UINT_PTR userData = 0;
     Color tabColor = (Color)0xfeffffff; // kColorUnset; use default tab color
 
@@ -134,6 +137,8 @@ struct TabsCtrl : VirtCtrl {
     DraggedHandler onTabDragged;
     // must not change the tabs directly: that deletes the button being clicked
     Func0 onPlusClick;
+    // renders TabInfo::svgIcon; the app owns the icon cache
+    Pixmap* (*iconPixmap)(const char* svg, int dx, Color fg, Color bg) = nullptr;
 
     // colors: kColTab* (the unselected and hovered shades are derived from
     // kColTabBg; a tab with a TabInfo::tabColor of its own overrides it)

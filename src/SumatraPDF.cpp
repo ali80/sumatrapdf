@@ -1277,6 +1277,8 @@ void ControllerCallbackHandler::UpdateScrollbars(DisplayModel* dm, Size canvas) 
     // called on every viewport change, so this is where scrolling is noticed;
     // the recompute itself is debounced
     KeyboardLinkFollowingViewportChanged(win);
+    // a resize re-fits Fit Page / Fit Width without a ZoomChanged() call
+    UpdateToolbarZoomText(win);
 
     // ShowScrollBar can send WM_SIZE synchronously. Apply the new client size
     // once the bars are configured, not in the middle of this call (issue #5969).
@@ -1446,6 +1448,7 @@ void ControllerCallbackHandler::ZoomChanged(DocController* ctrl, float /*zoomVir
     if (win->ctrl != ctrl) {
         return;
     }
+    UpdateToolbarZoomText(win);
     NotificationWnd* wnd = GetNotificationForGroup(win, kNotifPageInfo);
     if (!wnd) {
         return;
