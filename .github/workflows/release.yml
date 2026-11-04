@@ -1,0 +1,76 @@
+# Builds the custom SumatraPDF (Release x64) and publishes the exe as a
+# GitHub release. Push a tag like v3.7.1 to release that version, or run it
+# by hand from the Actions tab with a tag name.
+#
+# The exe is self-contained: run it to use, or `SumatraPDF.exe -install` to
+# install. Upstream's build.yml needs bun and upload secrets this fork lacks.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v3.7.1 (created on the selected branch if missing)"
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+jobs:
+  build:
+    name: Build and release
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Build SumatraPDF (Release x64)
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -property installationPath
+          $msbuild = Join-Path $vs "MSBuild\Current\Bin\MSBuild.exe"
+          & $msbuild vs2022\SumatraPDF.sln -t:SumatraPDF -p:Configuration=Release -p:Platform=x64 -m -v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $exe = "out\rel64\SumatraPDF.exe"
+          $version = (Get-Item $exe).VersionInfo.FileVersion
+          $tagVersion = $env:TAG.TrimStart("v")
+          if ($version -ne $tagVersion) {
+            Write-Warning "tag $env:TAG does not match the exe version $version (src/shared/Version.h)"
+          }
+          New-Item -ItemType Directory dist | Out-Null
+          $name = "SumatraPDF-$tagVersion-custom-64.exe"
+          Copy-Item $exe "dist\$name"
+          $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Set-Content -NoNewline -Encoding ascii "dist\$name.sha256"
+          "ASSET=$name" | Add-Content $env:GITHUB_ENV
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          Custom SumatraPDF build (teal icon, "SumatraPDF (custom)" title).
+
+          - Run ``$env:ASSET`` directly, or run it with ``-install`` to install for your account.
+          - SHA-256 is in ``$env:ASSET.sha256``.
+
+          Built from ${{ github.sha }} by GitHub Actions.
+          "@
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG "dist\$env:ASSET" "dist\$env:ASSET.sha256" --clobber
+          } else {
+            gh release create $env:TAG "dist\$env:ASSET" "dist\$env:ASSET.sha256" --title "SumatraPDF $env:TAG (custom)" --notes $notes --target ${{ github.sha }}
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
