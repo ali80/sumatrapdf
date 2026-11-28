@@ -8,10 +8,10 @@
 
 // CURR_VERSION can be over-written externally
 #ifndef CURR_VERSION
-#define CURR_VERSION 3.7
+#define CURR_VERSION 3.7.1
 #endif
 #ifndef CURR_VERSION_COMMA
-#define CURR_VERSION_COMMA 3, 7, 0
+#define CURR_VERSION_COMMA 3, 7, 1
 #endif
 
 // this is sth. like "3.5"
@@ -43,3 +43,6 @@
 #define kPublisherStr "Krzysztof Kowalczyk"
 
 #define kAppName "SumatraPDF"
+// marks this fork in the title bar and About, so it can't be mistaken for the
+// official build. kAppName stays: it names the settings, install and registry
+#define kBuildTag "custom"

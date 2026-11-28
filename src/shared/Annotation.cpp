@@ -179,8 +179,13 @@ static T ReadAnnot(Annotation* annot, T fallback, Read read) {
     return fallback;
 }
 
+enum class LockCheck {
+    Respect,
+    Ignore, // only for SetLocked, which unlocks
+};
+
 template <typename Update>
-static bool UpdateAnnotIf(Annotation* annot, Update update) {
+static bool UpdateAnnotIf(Annotation* annot, Update update, LockCheck lockCheck = LockCheck::Respect) {
     if (!AnnotationIsLive(annot)) {
         return false;
     }
@@ -189,7 +194,11 @@ static bool UpdateAnnotIf(Annotation* annot, Update update) {
     {
         AnnotAccess access(annot);
         fz_try(access.ctx) {
-            changed = update(access.ctx, access.annot);
+            // a locked annotation (PDF Locked flag) keeps its place and look
+            bool locked = (pdf_annot_flags(access.ctx, access.annot) & PDF_ANNOT_IS_LOCKED) != 0;
+            if (!locked || lockCheck == LockCheck::Ignore) {
+                changed = update(access.ctx, access.annot);
+            }
             if (changed) {
                 pdf_update_annot(access.ctx, access.annot);
                 // e.g. a border width change moves /Rect
@@ -409,6 +418,8 @@ static bool IsValidQuadding(int i) {
 static bool IsCustomFreeTextFont(Str family, int style);
 static void ReadFreeTextFontLocked(fz_context* ctx, pdf_annot* a, Str& family, int& style);
 static void WriteFreeTextFontLocked(fz_context* ctx, pdf_annot* a, Str family, int style);
+static void MaybeUseRtlFontLocked(fz_context* ctx, pdf_annot* a, Str content);
+static void UpdateMeasureLabelLocked(fz_context* ctx, pdf_annot* a);
 
 // return true if changed
 bool SetQuadding(Annotation* annot, int newQuadding) {
@@ -705,8 +716,12 @@ bool SetContents(Annotation* annot, Str sv) {
         return false;
     }
     TempStr valueZ = str::DupTemp(sv);
-    return UpdateAnnot(annot, [valueZ](fz_context* ctx, pdf_annot* a) {
+    bool isFreeText = Type(annot) == AnnotationType::FreeText;
+    return UpdateAnnot(annot, [valueZ, isFreeText](fz_context* ctx, pdf_annot* a) {
         pdf_set_annot_contents(ctx, a, len(valueZ) == 0 ? "" : valueZ.s);
+        if (isFreeText) {
+            MaybeUseRtlFontLocked(ctx, a, valueZ);
+        }
     });
 }
 
@@ -1270,6 +1285,35 @@ int FreeTextFontStyle(Annotation* annot) {
     return ReadFreeTextFont(annot).style;
 }
 
+// Hebrew, Arabic (Persian, Urdu) and their presentation forms
+static bool HasRtlText(Str s) {
+    WStr ws = ToWStrTemp(s);
+    for (int i = 0; i < len(ws); i++) {
+        WCHAR c = ws.s[i];
+        bool isRtl = (c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF);
+        if (isRtl) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// RTL text in the default font gets Annotations.FreeTextRtlFont (Vazirmatn):
+// MuPDF's fallback for it is only a font with the script's glyphs.
+static void MaybeUseRtlFontLocked(fz_context* ctx, pdf_annot* a, Str content) {
+    Str rtlFont = gSettings->annotations.freeTextRtlFont;
+    if (str::IsEmptyOrWhiteSpace(rtlFont) || !HasRtlText(content)) {
+        return;
+    }
+    Str family;
+    int style = 0;
+    ReadFreeTextFontLocked(ctx, a, family, style);
+    if (!IsBase14FontFamily(family)) {
+        return;
+    }
+    WriteFreeTextFontLocked(ctx, a, rtlFont, style);
+}
+
 void SetFreeTextFont(Annotation* annot, Str family, int style) {
     if (Type(annot) != AnnotationType::FreeText || len(family) == 0) {
         return;
@@ -1400,6 +1444,7 @@ void SetLinePoints(Annotation* annot, PointF start, PointF end) {
         AnnotAccess access(annot);
         fz_try(access.ctx) {
             pdf_set_annot_line(access.ctx, access.annot, fz_point{start.x, start.y}, fz_point{end.x, end.y});
+            UpdateMeasureLabelLocked(access.ctx, access.annot);
             pdf_update_annot(access.ctx, access.annot);
         }
         fz_catch(access.ctx) {
@@ -1461,6 +1506,7 @@ void SetVertices(Annotation* annot, const Vec<PointF>& points) {
         AnnotAccess access(annot);
         fz_try(access.ctx) {
             pdf_set_annot_vertices(access.ctx, access.annot, len(pts), pts.els);
+            UpdateMeasureLabelLocked(access.ctx, access.annot);
             pdf_update_annot(access.ctx, access.annot);
         }
         fz_catch(access.ctx) {
@@ -1634,6 +1680,37 @@ static Str GetUserTemp() {
     return u;
 }
 
+// the author new annotations get: Annotations.DefaultAuthor, else the user name
+Str AnnotationAuthorTemp() {
+    Str defAuthor = gSettings->annotations.defaultAuthor;
+    if (str::IsEmptyOrWhiteSpace(defAuthor) || str::Eq(defAuthor, StrL("(none)"))) {
+        return GetUserTemp();
+    }
+    return defAuthor;
+}
+
+// PDF Locked flag: viewers must not move, resize or delete the annotation;
+// LockedContents keeps its text and look from being edited
+constexpr int kAnnotLockFlags = PDF_ANNOT_IS_LOCKED | PDF_ANNOT_IS_LOCKED_CONTENTS;
+
+bool IsLocked(Annotation* annot) {
+    if (!annot) {
+        return false;
+    }
+    return ReadAnnot(annot, false, [](fz_context* ctx, pdf_annot* a) {
+        return (pdf_annot_flags(ctx, a) & PDF_ANNOT_IS_LOCKED) != 0;
+    });
+}
+
+void SetLocked(Annotation* annot, bool locked) {
+    auto update = [locked](fz_context* ctx, pdf_annot* a) {
+        int flags = pdf_annot_flags(ctx, a) & ~kAnnotLockFlags;
+        pdf_set_annot_flags(ctx, a, locked ? (flags | kAnnotLockFlags) : flags);
+        return true;
+    };
+    UpdateAnnotIf(annot, update, LockCheck::Ignore);
+}
+
 static TempStr GetAnnotationTextIconTemp() {
     TempStr s = str::DupTemp(gSettings->annotations.textIconType);
     // this way user can use "new paragraph" and we'll match "NewParagraph"
@@ -1725,6 +1802,273 @@ bool AnnotationSupportsColor(AnnotationType tp) {
 
 bool AnnotationSupportsOpacity(AnnotationType tp) {
     return HasAnnotationCapability(tp, AnnotOpacity);
+}
+
+//--- measurements
+
+// A measurement is a Line (distance), PolyLine (perimeter) or Polygon (area)
+// annotation, the way Acrobat makes them:
+//
+//   /IT /LineDimension    /Cap true /CP /Top    /Contents (12.50 m)
+//   /Measure << /Type /Measure /Subtype /RL /R (1 cm = 2 m)
+//               /X [<< /U (m) /C 0.0705 /D 100 >>]   points -> m
+//               /D [<< /U (m) /C 1 /D 100 >>]
+//               /A [<< /U (sq m) /C 1 /D 100 >>] >>
+//
+// /Contents is recomputed from the geometry whenever it changes.
+
+constexpr int kMeasureMaxPrecision = 6;
+
+// distance: the first two points; perimeter: the path; area: the polygon
+float MeasureValue(MeasureKind kind, const Vec<PointF>& pts, float ptToUnit) {
+    int n = len(pts);
+    if (n < 2) {
+        return 0;
+    }
+    if (kind == MeasureKind::Area) {
+        // shoelace; a repeated first point adds nothing
+        float twice = 0;
+        for (int i = 0; i < n; i++) {
+            PointF p = pts[i];
+            PointF q = pts[(i + 1) % n];
+            twice += (p.x * q.y) - (q.x * p.y);
+        }
+        return fabsf(twice) / 2.f * ptToUnit * ptToUnit;
+    }
+    int nSegments = kind == MeasureKind::Distance ? 1 : n - 1;
+    float total = 0;
+    for (int i = 0; i < nSegments; i++) {
+        total += hypotf(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+    }
+    return total * ptToUnit;
+}
+
+static TempStr MeasureUnitTemp(MeasureKind kind, const MeasureScale& scale) {
+    Str unit = Str(scale.unit);
+    if (kind == MeasureKind::Area) {
+        return fmt("sq %s", unit);
+    }
+    return str::DupTemp(unit);
+}
+
+// e.g. "12.50 m", "3.2 sq ft"
+TempStr FormatMeasureTemp(float value, MeasureKind kind, const MeasureScale& scale) {
+    char num[64];
+    int precision = limitValue(scale.precision, 0, kMeasureMaxPrecision);
+    snprintf(num, sizeof(num), "%.*f", precision, (double)value);
+    return fmt("%s %s", Str(num), MeasureUnitTemp(kind, scale));
+}
+
+static MeasureKind MeasureKindFromIntent(enum pdf_intent it) {
+    switch (it) {
+        case PDF_ANNOT_IT_LINE_DIMENSION:
+            return MeasureKind::Distance;
+        case PDF_ANNOT_IT_POLYLINE_DIMENSION:
+            return MeasureKind::Perimeter;
+        case PDF_ANNOT_IT_POLYGON_DIMENSION:
+            return MeasureKind::Area;
+        default:
+            return MeasureKind::None;
+    }
+}
+
+static enum pdf_intent IntentFromMeasureKind(MeasureKind kind) {
+    switch (kind) {
+        case MeasureKind::Distance:
+            return PDF_ANNOT_IT_LINE_DIMENSION;
+        case MeasureKind::Perimeter:
+            return PDF_ANNOT_IT_POLYLINE_DIMENSION;
+        default:
+            return PDF_ANNOT_IT_POLYGON_DIMENSION;
+    }
+}
+
+static MeasureKind MeasureKindLocked(fz_context* ctx, pdf_annot* a) {
+    pdf_obj* it = pdf_dict_get(ctx, pdf_annot_obj(ctx, a), PDF_NAME(IT));
+    return MeasureKindFromIntent(pdf_intent_from_name(ctx, it));
+}
+
+// a PDF number format: unit, conversion factor, decimal places
+static pdf_obj* NewNumberFormat(fz_context* ctx, pdf_document* doc, Str unit, float c, int precision) {
+    pdf_obj* nf = pdf_new_dict(ctx, doc, 5);
+    fz_try(ctx) {
+        pdf_dict_put(ctx, nf, PDF_NAME(Type), pdf_new_name(ctx, "NumberFormat"));
+        pdf_dict_put_text_string(ctx, nf, PDF_NAME(U), CStrTemp(unit));
+        pdf_dict_put_real(ctx, nf, PDF_NAME(C), c);
+        pdf_dict_put(ctx, nf, PDF_NAME(F), PDF_NAME(D));
+        pdf_dict_put_int(ctx, nf, PDF_NAME(D), (int64_t)pow(10, precision));
+    }
+    fz_catch(ctx) {
+        pdf_drop_obj(ctx, nf);
+        fz_rethrow(ctx);
+    }
+    return nf;
+}
+
+static pdf_obj* NewNumberFormatArray(fz_context* ctx, pdf_document* doc, Str unit, float c, int precision) {
+    pdf_obj* arr = pdf_new_array(ctx, doc, 1);
+    fz_try(ctx) {
+        pdf_array_push_drop(ctx, arr, NewNumberFormat(ctx, doc, unit, c, precision));
+    }
+    fz_catch(ctx) {
+        pdf_drop_obj(ctx, arr);
+        fz_rethrow(ctx);
+    }
+    return arr;
+}
+
+static pdf_obj* NewMeasureDict(fz_context* ctx, pdf_document* doc, const MeasureScale& scale) {
+    int precision = limitValue(scale.precision, 0, kMeasureMaxPrecision);
+    Str unit = Str(scale.unit);
+    pdf_obj* m = pdf_new_dict(ctx, doc, 6);
+    fz_try(ctx) {
+        pdf_dict_put(ctx, m, PDF_NAME(Type), pdf_new_name(ctx, "Measure"));
+        pdf_dict_put(ctx, m, PDF_NAME(Subtype), PDF_NAME(RL));
+        pdf_dict_put_text_string(ctx, m, PDF_NAME(R), scale.ratio);
+        pdf_dict_puts_drop(ctx, m, "X", NewNumberFormatArray(ctx, doc, unit, scale.ptToUnit, precision));
+        pdf_dict_put_drop(ctx, m, PDF_NAME(D), NewNumberFormatArray(ctx, doc, unit, 1, precision));
+        TempStr areaUnit = MeasureUnitTemp(MeasureKind::Area, scale);
+        pdf_dict_put_drop(ctx, m, PDF_NAME(A), NewNumberFormatArray(ctx, doc, areaUnit, 1, precision));
+    }
+    fz_catch(ctx) {
+        pdf_drop_obj(ctx, m);
+        fz_rethrow(ctx);
+    }
+    return m;
+}
+
+static void CopyToBuf(char* dst, int dstSize, const char* src) {
+    str::BufSet(Str(dst, dstSize), Str(src));
+}
+
+// A /Measure /RL dictionary as a scale: distance = points * X.C * D.C, in D.U
+static bool ReadMeasureDictLocked(fz_context* ctx, pdf_obj* m, MeasureScale& out) {
+    if (!pdf_is_dict(ctx, m)) {
+        return false;
+    }
+    pdf_obj* subtype = pdf_dict_get(ctx, m, PDF_NAME(Subtype));
+    if (subtype && !pdf_name_eq(ctx, subtype, PDF_NAME(RL))) {
+        return false;
+    }
+    pdf_obj* x = pdf_array_get(ctx, pdf_dict_gets(ctx, m, "X"), 0);
+    if (!pdf_is_dict(ctx, x)) {
+        return false;
+    }
+    pdf_obj* d = pdf_array_get(ctx, pdf_dict_get(ctx, m, PDF_NAME(D)), 0);
+    float c = pdf_dict_get_real_default(ctx, x, PDF_NAME(C), 1);
+    pdf_obj* unitFmt = x;
+    if (pdf_is_dict(ctx, d)) {
+        c *= pdf_dict_get_real_default(ctx, d, PDF_NAME(C), 1);
+        unitFmt = d;
+    }
+    if (c <= 0) {
+        return false;
+    }
+    out.ptToUnit = c;
+    CopyToBuf(out.unit, dimof(out.unit), pdf_dict_get_text_string(ctx, unitFmt, PDF_NAME(U)));
+    CopyToBuf(out.ratio, dimof(out.ratio), pdf_dict_get_text_string(ctx, m, PDF_NAME(R)));
+    // /D is the denominator of a decimal fraction: 100 is 2 digits
+    int denom = pdf_dict_get_int(ctx, unitFmt, PDF_NAME(D));
+    int precision = 0;
+    for (; denom >= 10 && precision < kMeasureMaxPrecision; denom /= 10) {
+        precision++;
+    }
+    out.precision = precision;
+    return true;
+}
+
+// the annotation's geometry in PDF points: /L or /Vertices
+static void MeasurePointsLocked(fz_context* ctx, pdf_annot* a, Vec<PointF>& pts) {
+    pdf_obj* obj = pdf_annot_obj(ctx, a);
+    pdf_obj* arr = pdf_dict_get(ctx, obj, PDF_NAME(L));
+    if (!arr) {
+        arr = pdf_dict_get(ctx, obj, PDF_NAME(Vertices));
+    }
+    int n = pdf_array_len(ctx, arr) / 2;
+    for (int i = 0; i < n; i++) {
+        VecAppend(pts, PointF{pdf_array_get_real(ctx, arr, i * 2), pdf_array_get_real(ctx, arr, (i * 2) + 1)});
+    }
+}
+
+// /Contents of a measurement from its geometry and /Measure; a no-op for
+// other annotations
+static void UpdateMeasureLabelLocked(fz_context* ctx, pdf_annot* a) {
+    MeasureKind kind = MeasureKindLocked(ctx, a);
+    MeasureScale scale;
+    pdf_obj* m = pdf_dict_gets(ctx, pdf_annot_obj(ctx, a), "Measure");
+    if (kind == MeasureKind::None || !ReadMeasureDictLocked(ctx, m, scale)) {
+        return;
+    }
+    float value = 0;
+    {
+        // gone before the MuPDF call below, whose throw would skip its destructor
+        Vec<PointF> pts;
+        MeasurePointsLocked(ctx, a, pts);
+        value = MeasureValue(kind, pts, scale.ptToUnit);
+    }
+    pdf_set_annot_contents(ctx, a, CStrTemp(FormatMeasureTemp(value, kind, scale)));
+}
+
+// makes a new Line / PolyLine / Polygon a measurement
+static void WriteMeasureLocked(fz_context* ctx, pdf_annot* a, MeasureKind kind, const MeasureScale& scale) {
+    pdf_document* doc = pdf_annot_page(ctx, a)->doc;
+    pdf_set_annot_intent(ctx, a, IntentFromMeasureKind(kind));
+    pdf_dict_puts_drop(ctx, pdf_annot_obj(ctx, a), "Measure", NewMeasureDict(ctx, doc, scale));
+    if (kind == MeasureKind::Distance) {
+        // a dimension line: arrows at both ends, the value above it
+        pdf_set_annot_line_ending_styles(ctx, a, PDF_ANNOT_LE_OPEN_ARROW, PDF_ANNOT_LE_OPEN_ARROW);
+        pdf_set_annot_line_caption(ctx, a, 1);
+        pdf_dict_put(ctx, pdf_annot_obj(ctx, a), PDF_NAME(CP), PDF_NAME(Top));
+    }
+    UpdateMeasureLabelLocked(ctx, a);
+}
+
+MeasureKind GetMeasureKind(Annotation* annot) {
+    return ReadAnnot(annot, MeasureKind::None, [](fz_context* ctx, pdf_annot* a) { return MeasureKindLocked(ctx, a); });
+}
+
+bool GetMeasureScale(Annotation* annot, MeasureScale& out) {
+    return ReadAnnot(annot, false, [&out](fz_context* ctx, pdf_annot* a) {
+        return ReadMeasureDictLocked(ctx, pdf_dict_gets(ctx, pdf_annot_obj(ctx, a), "Measure"), out);
+    });
+}
+
+// The scale a PDF page gives the point pt (page coordinates) through a
+// viewport: /VP [<< /BBox [..] /Measure << .. >> >>], BBox in PDF space.
+// Later viewports are on top, so the last one containing pt wins.
+bool EngineMupdfPageMeasureScale(EngineBase* engine, int pageNo, PointF pt, MeasureScale& out) {
+    EngineMupdf* epdf = AsEngineMupdf(engine);
+    if (!epdf) {
+        return false;
+    }
+    fz_context* ctx = epdf->Ctx();
+    auto* pageInfo = epdf->GetFzPageInfo(pageNo, true);
+    if (!pageInfo || !pageInfo->page) {
+        return false;
+    }
+    ScopedRecursiveMutex cs(&epdf->docLock);
+    bool found = false;
+    fz_try(ctx) {
+        pdf_page* page = pdf_page_from_fz_page(ctx, pageInfo->page);
+        pdf_obj* vps = page ? pdf_dict_gets(ctx, page->obj, "VP") : nullptr;
+        fz_matrix ctm;
+        pdf_page_transform(ctx, page, nullptr, &ctm);
+        fz_point pdfPt = fz_transform_point(fz_point{pt.x, pt.y}, fz_invert_matrix(ctm));
+        int n = pdf_array_len(ctx, vps);
+        for (int i = n - 1; i >= 0 && !found; i--) {
+            pdf_obj* vp = pdf_array_get(ctx, vps, i);
+            pdf_obj* bbox = pdf_dict_get(ctx, vp, PDF_NAME(BBox));
+            if (bbox && !fz_is_point_inside_rect(pdfPt, pdf_to_rect(ctx, bbox))) {
+                continue;
+            }
+            found = ReadMeasureDictLocked(ctx, pdf_dict_gets(ctx, vp, "Measure"), out);
+        }
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        found = false;
+    }
+    return found;
 }
 
 Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF pos, AnnotCreateArgs* args) {
@@ -1940,6 +2284,11 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                     int yres = img->yres > 0 ? img->yres : 96;
                     float wPt = (float)img->w * 72.0f / (float)xres;
                     float hPt = (float)img->h * 72.0f / (float)yres;
+                    // e.g. a Stamps entry with Width: scale, keeping the aspect ratio
+                    if (args->stampWidth > 0 && wPt > 0) {
+                        hPt = hPt * args->stampWidth / wPt;
+                        wPt = args->stampWidth;
+                    }
                     fz_rect r = {pos.x, pos.y, pos.x + wPt, pos.y + hPt};
                     pdf_set_annot_rect(ctx, annot, r);
                 }
@@ -1993,6 +2342,7 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                     float fop = (float)args->opacity / 100.0f;
                     pdf_set_annot_opacity(ctx, annot, fop);
                 }
+                MaybeUseRtlFontLocked(ctx, annot, Str(content));
             }
 
             if (typ == AnnotationType::Ink) {
@@ -2009,6 +2359,9 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                 // PdfColor 0 is "no fill"; 3 components would fill it black
                 int nInteriorCol = (interiorCol.pdfCol == 0) ? 0 : 3;
                 pdf_set_annot_interior_color(ctx, annot, nInteriorCol, interiorColor);
+            }
+            if (args->measure && args->measureKind != MeasureKind::None) {
+                WriteMeasureLocked(ctx, annot, args->measureKind, *args->measure);
             }
             pdf_update_annot(ctx, annot);
         }

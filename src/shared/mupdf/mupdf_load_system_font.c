@@ -1026,9 +1026,35 @@ Charis SIL => Times New Roman or Georgia
 
 https://learn.microsoft.com/en-us/windows/apps/design/globalizing/loc-international-fonts
 */
+// The bundled Vazirmatn reads better than Segoe UI for Persian / Arabic.
+// Urdu keeps the Nastaliq style it expects.
+static fz_font* load_vazirmatn_font(fz_context* ctx, int language, int bold) {
+    if (language == FZ_LANG_ur || language == FZ_LANG_urd) {
+        return NULL;
+    }
+    int size = 0;
+    const unsigned char* data = fz_lookup_builtin_font(ctx, "Vazirmatn", bold, 0, &size);
+    if (!data && bold) {
+        data = fz_lookup_builtin_font(ctx, "Vazirmatn", 0, 0, &size);
+    }
+    if (!data) {
+        return NULL;
+    }
+    fz_font* font = fz_new_font_from_memory(ctx, NULL, data, size, 0, 0);
+    fz_set_font_embedding(ctx, font, 1);
+    return font;
+}
+
 static fz_font* load_windows_fallback_font(fz_context* ctx, int script, int language, int serif, int bold, int italic) {
     fz_font* font = NULL;
     const char* font_name = NULL;
+
+    if (script == UCDN_SCRIPT_ARABIC) {
+        font = load_vazirmatn_font(ctx, language, bold);
+        if (font) {
+            return font;
+        }
+    }
 
     // TODO: more scripts
     switch (script) {

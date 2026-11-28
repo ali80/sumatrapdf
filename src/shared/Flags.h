@@ -37,6 +37,9 @@ struct Flags {
     Str namedDest;
     Str pluginURL;
     Str appdataDir;
+    // -batch <action> and -batch-out <folder or suffix>
+    Str batchAction;
+    Str batchOut;
     Str inverseSearchCmdLine;
     Str search;
     Str password;

@@ -915,6 +915,39 @@ MenuDef menuDefCreateAnnotFromSelection[] = {
 };
 //] ACCESSKEY_GROUP Context Menu (Create annot from selection)
 
+//[ ACCESSKEY_GROUP Context Menu (Measure)
+MenuDef menuDefMeasure[] = {
+    {
+        TrN("&Distance"),
+        CmdMeasureDistance,
+    },
+    {
+        TrN("&Perimeter"),
+        CmdMeasurePerimeter,
+    },
+    {
+        TrN("&Area"),
+        CmdMeasureArea,
+    },
+    {
+        StrL(kMenuSeparator),
+        kMenuSeparatorID,
+    },
+    {
+        TrN("&Set Scale..."),
+        CmdMeasureSetScale,
+    },
+    {
+        TrN("&Calibrate Scale"),
+        CmdMeasureCalibrate,
+    },
+    {
+        {},
+        0,
+    },
+};
+//] ACCESSKEY_GROUP Context Menu (Measure)
+
 //[ ACCESSKEY_GROUP Context Menu (Annotations)
 // everything annotation-related in the page context menu lives here, so the
 // menu itself stays short
@@ -926,6 +959,10 @@ MenuDef menuDefContextAnnotations[] = {
     {
         TrN("Create &Under Cursor"),
         (UINT_PTR)menuDefCreateAnnotUnderCursor,
+    },
+    {
+        TrN("&Measure"),
+        (UINT_PTR)menuDefMeasure,
     },
     {
         StrL(kMenuSeparator),
@@ -946,6 +983,10 @@ MenuDef menuDefContextAnnotations[] = {
     {
         TrN("Delete Annotation"),
         CmdDeleteAnnotation,
+    },
+    {
+        TrN("Lock / Unlock Annotation"),
+        CmdToggleAnnotationLock,
     },
     {
         StrL(kMenuSeparator),
@@ -1055,6 +1096,10 @@ MenuDef menuDefDocumentOperations[] = {
         CmdDocumentShowOutline,
     },
     {
+        TrN("Add Bookmark"),
+        CmdTocAddBookmark,
+    },
+    {
         TrN("Extract Pages From PDF"),
         CmdPdfExtractPages,
     },
@@ -1065,6 +1110,54 @@ MenuDef menuDefDocumentOperations[] = {
     {
         TrN("Merge PDF..."),
         CmdMergePDF,
+    },
+    {
+        TrN("Batch Process..."),
+        CmdBatchProcess,
+    },
+    {
+        TrN("Split PDF..."),
+        CmdPdfSplit,
+    },
+    {
+        TrN("Rotate Current Page Left"),
+        CmdPdfRotatePageLeft,
+    },
+    {
+        TrN("Rotate Current Page Right"),
+        CmdPdfRotatePageRight,
+    },
+    {
+        TrN("Rotate Pages..."),
+        CmdPdfRotatePages,
+    },
+    {
+        TrN("Crop Pages..."),
+        CmdPdfCropPages,
+    },
+    {
+        TrN("Insert Blank Page"),
+        CmdPdfInsertBlankPage,
+    },
+    {
+        TrN("Insert Pages..."),
+        CmdPdfInsertPages,
+    },
+    {
+        TrN("Add Watermark..."),
+        CmdAddWatermark,
+    },
+    {
+        TrN("Add Header and Footer..."),
+        CmdAddHeaderFooter,
+    },
+    {
+        TrN("Add Page Numbers..."),
+        CmdAddPageNumbers,
+    },
+    {
+        TrN("Add Bates Numbering..."),
+        CmdAddBatesNumbering,
     },
     {
         TrN("Run PDF Script..."),
@@ -1101,6 +1194,10 @@ MenuDef menuDefDocumentOperations[] = {
     {
         TrN("Sign With Image"),
         CmdSignWithImage,
+    },
+    {
+        TrN("Add Stamp..."),
+        CmdAddStamp,
     },
     {
         TrN("Sign Document..."),
@@ -1282,6 +1379,42 @@ MenuDef menuDefContextToc[] = {
         0,
     },
     {
+        TrN("Add Bookmark"),
+        CmdTocAddBookmark,
+    },
+    {
+        TrN("Rename Bookmark"),
+        CmdTocRenameBookmark,
+    },
+    {
+        TrN("Delete Bookmark"),
+        CmdTocDeleteBookmark,
+    },
+    {
+        TrN("Move Up"),
+        CmdTocMoveBookmarkUp,
+    },
+    {
+        TrN("Move Down"),
+        CmdTocMoveBookmarkDown,
+    },
+    {
+        TrN("Indent"),
+        CmdTocIndentBookmark,
+    },
+    {
+        TrN("Outdent"),
+        CmdTocOutdentBookmark,
+    },
+    {
+        TrN("Set Destination to Current View"),
+        CmdTocSetBookmarkDest,
+    },
+    {
+        StrL(kMenuSeparator),
+        0,
+    },
+    {
         TrN("Open Embedded PDF"),
         CmdOpenEmbeddedPDF,
     },
@@ -1360,6 +1493,10 @@ MenuDef menuDefCreateAnnotUnderCursor[] = {
     {
         TrN("Si&gn With Image"),
         CmdSignWithImage,
+    },
+    {
+        TrN("A&dd Stamp..."),
+        CmdAddStamp,
     },
     {
         TrN("&Caret"),

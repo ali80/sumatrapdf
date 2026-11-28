@@ -362,6 +362,50 @@ static void CreateTextSnippetCommands() {
     }
 }
 
+#if !defined(SUMATRA_NG)
+// Create one command per configured stamp.
+void CreateStampCommand(Stamp* st) {
+    if (!st || str::IsEmptyOrWhiteSpace(st->name)) {
+        return;
+    }
+    // an image stamp, or else a text stamp
+    bool hasImage = !str::IsEmptyOrWhiteSpace(st->image);
+    if (!hasImage && str::IsEmptyOrWhiteSpace(st->text)) {
+        return;
+    }
+    CommandArg* args = nullptr;
+    if (hasImage) {
+        args = NewStringArg(kCmdArgImage, st->image);
+    } else {
+        // Settings values are single-line: \n in Text is a line break.
+        args = NewStringArg(kCmdArgText, str::ReplaceTemp(st->text, StrL("\\n"), StrL("\n")));
+        ParsedColor* col = GetParsedColor(st->color);
+        if (col->parsedOk) {
+            InsertArg(&args, NewColorArg(kCmdArgColor, *col));
+        }
+        if (st->textSize > 0) {
+            InsertArg(&args, NewIntArg(kCmdArgTextSize, st->textSize));
+        }
+    }
+    if (st->width > 0) {
+        InsertArg(&args, NewFloatArg(kCmdArgWidth, (float)st->width));
+    }
+    if (st->locked) {
+        InsertArg(&args, NewBoolArg(kCmdArgLocked, true));
+    }
+    CreateCustomCommand(StrL(""), CmdInsertStamp, args, st->name, st->key);
+}
+
+static void CreateStampCommands() {
+    if (!gSettings->stamps) {
+        return;
+    }
+    for (Stamp* st : *gSettings->stamps) {
+        CreateStampCommand(st);
+    }
+}
+#endif
+
 static void CreateExternalViewersCommands() {
     for (ExternalViewer* ev : *gSettings->externalViewers) {
         if (!ev || str::IsEmptyOrWhiteSpace(ev->commandLine)) {
@@ -996,6 +1040,9 @@ bool LoadSettings() {
     CreateExternalViewersCommands();
     CreateSelectionHandlerCommands();
     CreateTextSnippetCommands();
+#if !defined(SUMATRA_NG)
+    CreateStampCommands();
+#endif
     CreateCustomShortcuts();
 
     // re-create accelerators

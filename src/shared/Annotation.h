@@ -91,6 +91,26 @@ struct Annotation {
     }
 };
 
+// What a measurement annotation measures: a Line, PolyLine or Polygon with
+// /IT LineDimension, PolyLineDimension or PolygonDimension
+enum class MeasureKind {
+    None,
+    Distance,
+    Perimeter,
+    Area,
+};
+
+// A drawing scale (PDF /Measure /RL): ptToUnit real units per PDF point
+struct MeasureScale {
+    float ptToUnit = 0;
+    // real unit of a distance, e.g. "m"; an area is in "sq m"
+    char unit[16]{};
+    // PDF /R, e.g. "1 cm = 2 m"
+    char ratio[64]{};
+    // digits after the decimal point
+    int precision = 2;
+};
+
 struct AnnotCreateArgs {
     AnnotationType annotType = AnnotationType::Unknown;
     // the following are set depending on type of the annotation
@@ -112,6 +132,8 @@ struct AnnotCreateArgs {
     bool setContentToSelection = false;
     Str content;
     Pixmap* stampImage = nullptr;
+    // width of an image stamp in points, <= 0 means the image's own size
+    float stampWidth = 0;
     bool hasLineEnd = false;
     PointF lineEnd;
     const Vec<PointF>* polyLinePoints = nullptr;
@@ -119,7 +141,15 @@ struct AnnotCreateArgs {
     RectF rect;
     const Vec<int>* inkStrokeCounts = nullptr;
     const Vec<PointF>* inkPoints = nullptr;
+    // a measurement: /Measure, /IT and the value as /Contents
+    MeasureKind measureKind = MeasureKind::None;
+    const MeasureScale* measure = nullptr;
 };
+
+float MeasureValue(MeasureKind, const Vec<PointF>& pts, float ptToUnit);
+TempStr FormatMeasureTemp(float value, MeasureKind, const MeasureScale&);
+MeasureKind GetMeasureKind(Annotation*);
+bool GetMeasureScale(Annotation*, MeasureScale&);
 
 int PageNo(Annotation*);
 RectF GetBounds(Annotation*);
@@ -175,6 +205,9 @@ bool EraseInkStrokes(Vec<int>&, Vec<PointF>&, PointF, float);
 InkEraseResult EraseAnnotationInk(Annotation*, PointF, float);
 
 void SetFreeTextFont(Annotation*, Str family, int style);
+Str AnnotationAuthorTemp();
+bool IsLocked(Annotation*);
+void SetLocked(Annotation*, bool);
 void SetDefaultAppearanceTextSize(Annotation*, int);
 void SetDefaultAppearanceTextColor(Annotation*, PdfColor);
 bool SetContents(Annotation*, Str);

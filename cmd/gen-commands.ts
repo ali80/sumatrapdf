@@ -360,6 +360,34 @@ const commandsRaw = [
     "CmdNewTab", "New Tab",
     "CmdShowSignatures", "Show Signatures",
     "CmdOpenFromURL", "Open from URL...",
+    "CmdInsertStamp", "Insert Stamp",
+    "CmdAddStamp", "Add Stamp...",
+    "CmdPdfRotatePageLeft", "Rotate Current Page Left",
+    "CmdPdfRotatePageRight", "Rotate Current Page Right",
+    "CmdPdfRotatePages", "Rotate Pages...",
+    "CmdPdfCropPages", "Crop Pages...",
+    "CmdPdfInsertBlankPage", "Insert Blank Page",
+    "CmdPdfInsertPages", "Insert Pages...",
+    "CmdPdfSplit", "Split PDF...",
+    "CmdAddWatermark", "Add Watermark...",
+    "CmdAddHeaderFooter", "Add Header and Footer...",
+    "CmdAddPageNumbers", "Add Page Numbers...",
+    "CmdAddBatesNumbering", "Add Bates Numbering...",
+    "CmdTocAddBookmark", "Add Bookmark",
+    "CmdTocRenameBookmark", "Rename Bookmark",
+    "CmdTocDeleteBookmark", "Delete Bookmark",
+    "CmdTocMoveBookmarkUp", "Move Bookmark Up",
+    "CmdTocMoveBookmarkDown", "Move Bookmark Down",
+    "CmdTocIndentBookmark", "Indent Bookmark",
+    "CmdTocOutdentBookmark", "Outdent Bookmark",
+    "CmdTocSetBookmarkDest", "Set Bookmark Destination to Current View",
+    "CmdToggleAnnotationLock", "Lock / Unlock Annotation",
+    "CmdMeasureDistance", "Measure Distance",
+    "CmdMeasurePerimeter", "Measure Perimeter",
+    "CmdMeasureArea", "Measure Area",
+    "CmdMeasureSetScale", "Set Measurement Scale...",
+    "CmdMeasureCalibrate", "Calibrate Measurement Scale",
+    "CmdBatchProcess", "Batch Process...",
 ];
 
 // removed slots are dropped: nothing outside the generators should see them
@@ -371,6 +399,7 @@ export const commands: string[] = commandsRaw.filter((_, i) => commandsRaw[i - (
 export const commandAltDescs: [string, string][] = [
     ["CmdNavigateFilesInFolder", "Browse Files In Folder..."],
     ["CmdAdvancedSettings", "Advanced Options..."],
+    ["CmdBatchProcess", "Compress / OCR / Stamp Many PDFs..."],
 ];
 
 function getNames(): string[] {

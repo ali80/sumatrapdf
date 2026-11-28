@@ -2,6 +2,7 @@
    License: GPLv3 */
 
 struct MainWindow;
+struct Flags;
 struct WindowTab;
 struct VirtButton;
 struct VirtListBox;
@@ -45,6 +46,30 @@ void ShowChangeColorsDialog(ChangeColorsArgs* args);
 void ShowSetTabColorDialog(MainWindow* win, WindowTab* tab);
 void ShowCustomZoomDialog(MainWindow* win);
 void ShowPageGridDialog(MainWindow* win);
+
+// watermark, header / footer, page numbers, Bates numbers (PageMarksDialog.cpp)
+enum class PageMarksMode {
+    Watermark,
+    HeaderFooter,
+    PageNumbers,
+    Bates,
+};
+struct CustomCommand;
+struct PdfPageMarks;
+void ShowPageMarksDialog(MainWindow* win, PageMarksMode mode);
+void PageMarksFromSettings(PageMarksMode mode, PdfPageMarks& out);
+bool ApplyPageMarks(MainWindow* win, PageMarksMode mode, Str pages);
+void PageMarksCommand(MainWindow* win, int cmdId, CustomCommand* cmd);
+// PageMarks position values and their names, in PdfMarkAnchor order
+constexpr int kMarkPositionCount = 9;
+extern SeqStrings kMarkPositionTok;
+extern const char* kMarkPositionNames[kMarkPositionCount];
+enum class PdfMarkAnchor;
+PdfMarkAnchor MarkAnchorFromPref(Str s, PdfMarkAnchor def);
+
+// Batch Process (BatchProcess.cpp)
+void ShowBatchProcessDialog(MainWindow* win);
+int RunBatchFromCmdLine(const Flags& flags);
 void ResetPageGridToDefaults();
 TempStr PageGridStateTemp();
 void ShowSignDocumentDialog(MainWindow* win, Str fieldName = {}, bool hasField = false, int certifyLevel = 0);

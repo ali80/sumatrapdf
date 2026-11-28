@@ -25,6 +25,7 @@
 #include "SumatraPDF.h"
 #include "MainWindow.h"
 #include "AnnotPlacement.h"
+#include "AnnotPlacementCommon.h"
 #include "Notifications.h"
 #include "Canvas.h"
 #include "WindowTab.h"
@@ -198,6 +199,16 @@ static void SetToolbarButtonCheckedByIdx(MainWindow* win, int idx, bool isChecke
     ib->Invalidate();
 }
 
+// one-click annotation tools on the main row; the Edit PDF row has them all
+static bool IsQuickAnnotCmd(int cmdId) {
+    return cmdId == CmdAnnotationHighlightBrush || cmdId == CmdCreateAnnotInk || cmdId == CmdCreateAnnotFreeText;
+}
+
+// the placement mode (ink, highlighter...) running is the one this button starts
+static bool IsPlacingCmd(MainWindow* win, int cmdId) {
+    return IsPlacingAnnotation(win) && OriginalCommandId(win->annotPlacement.cmdId) == cmdId;
+}
+
 void SetToolbarButtonCheckedState(MainWindow* win, int cmdId, bool isChecked) {
     int originalCmdId = OriginalCommandId(cmdId);
     int n = TotalButtonsCount();
@@ -295,13 +306,20 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility) {
     // HasToc() (and page hit-testing) once per toolbar item during load.
     auto* ctx = NewBuildMenuCtx(win->CurrentTab(), Point{0, 0});
     AutoCall delCtx(DeleteBuildMenuCtx, ctx);
+    bool showPdfAnnotationsToolbar = win->pdfAnnotationsToolbarEnabled && ctx->isPdf && ctx->supportsAnnots;
     for (int i = 0; i < n; i++) {
         auto& tb = GetToolbarButtonInfoByIdx(i);
         int cmdId = tb.cmdId;
+        // the quick tools give way to the full Edit PDF row
+        if (IsQuickAnnotCmd(cmdId)) {
+            bool hide = showPdfAnnotationsToolbar || !IsCmdAvailable(win, cmdId, ctx);
+            visibilityChanged |= SetToolbarButtonHiddenByIdx(win, i, hide);
+            SetToolbarButtonCheckedByIdx(win, i, IsPlacingCmd(win, cmdId));
+        }
         // cmdId 0 is a separator; GetCommandVisibility treats 0 as Hide, but
         // separators are always drawn. Which ones to drop is decided below,
         // by position, not by command availability.
-        if (setButtonsVisibility && cmdId != WarningMsgId && cmdId != 0) {
+        if (setButtonsVisibility && cmdId != WarningMsgId && cmdId != 0 && !IsQuickAnnotCmd(cmdId)) {
             bool hide = !IsCmdAvailable(win, cmdId, ctx);
             visibilityChanged |= SetToolbarButtonHiddenByIdx(win, i, hide);
         }
@@ -325,7 +343,6 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility) {
         }
     }
 
-    bool showPdfAnnotationsToolbar = win->pdfAnnotationsToolbarEnabled && ctx->isPdf && ctx->supportsAnnots;
     SetPdfAnnotationsToolbarVisible(win, showPdfAnnotationsToolbar);
     // a placement mode (ink, shape, highlighter...) owns the page until it ends
     bool annotButtonsEnabled = showPdfAnnotationsToolbar && !IsPlacingAnnotation(win);
@@ -399,6 +416,7 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility) {
     if (setButtonsVisibility) {
         UpdateToolbarFindText(win);
     }
+    UpdateToolbarZoomText(win);
 
     // update dirty (unsaved annotations) flag and tooltip on each tab
     if (win->tabsCtrl) {
@@ -713,7 +731,10 @@ void UpdateToolbarPageText(MainWindow* win, int pageCount, bool updateOnly) {
 
     bool hasChapters = ShowChapterUi(win->ctrl);
     if (tb->pageLabel) {
-        tb->pageLabel->SetText(hasChapters ? Tr("Chapter:") : Tr("Page:"));
+        // only chapter documents get a label: "1 / 30" speaks for itself
+        int pageGap = hasChapters ? DpiScale(kTextPaddingRight) + DpiScale(kButtonSpacingX) : 0;
+        tb->pageLabel->SetText(hasChapters ? Tr("Chapter:") : StrL(""));
+        tb->pageLabel->padding = {0, pageGap, 0, hasChapters ? DpiScale(4) : 0};
     }
     Visibility chapterVis = hasChapters ? Visibility::Visible : Visibility::Collapse;
     bool chapterVisChanged = false;
@@ -878,6 +899,23 @@ static VirtCtrl* ToolbarItemForCmd(MainWindow* win, int cmdId) {
     return nullptr;
 }
 
+// the zoom button shows the zoom of the page in view, e.g. "125%"
+void UpdateToolbarZoomText(MainWindow* win) {
+    auto* b = AsVirtButton(ToolbarItemForCmd(win, CmdZoomCustom));
+    if (!b || !win->ctrl) {
+        return;
+    }
+    int percent = (int)(win->ctrl->GetZoomVirtual(true) + 0.5f);
+    TempStr txt = str::JoinTemp(fmt("%d", percent), StrL("%"));
+    if (b->s && str::Eq(b->s, txt)) {
+        return;
+    }
+    b->SetText(txt);
+    VirtHost* host = ToolbarHost(win);
+    host->Relayout();
+    host->Invalidate(true);
+}
+
 static Rect ToolbarButtonRect(MainWindow* win, int cmdId) {
     ToolbarVirt* tb = win ? win->toolbarVirt : nullptr;
     if (!tb) {
@@ -1010,6 +1048,12 @@ static void OnToolbarButtonClicked(MainWindow* win, VirtMouseEvent* ev) {
     // annotation buttons are disabled while a placement mode is on
     ToolbarVirt* tbv = win->toolbarVirt;
     if (tbv && IsPlacingAnnotation(win) && VecContains(tbv->annotationItems, w)) {
+        return;
+    }
+    // a second click on the running quick tool ends it, like Esc
+    if (IsQuickAnnotCmd(cmdId) && IsPlacingCmd(win, cmdId)) {
+        EndCurrentPlacement(win);
+        ev->didHandle = true;
         return;
     }
     // right-click: the drop-down, not the button's command
@@ -1811,6 +1855,17 @@ static void BuildSaveHoverMenu(MainWindow* win, ToolbarHoverBuildEvent* ev) {
     ev->layout = NewToolbarHoverMenu(win, items);
 }
 
+// the measure button: distance, the other measurements and the scale
+static void BuildMeasureHoverMenu(MainWindow* win, ToolbarHoverBuildEvent* ev) {
+    Vec<ToolbarHoverMenuItem> items;
+    VecAppend(items, {Str(gIconMeasure), Tr("Measure Distance"), CmdMeasureDistance});
+    VecAppend(items, {Str(gIconAnnotPolyLine), Tr("Measure Perimeter"), CmdMeasurePerimeter});
+    VecAppend(items, {Str(gIconAnnotPolygon), Tr("Measure Area"), CmdMeasureArea});
+    VecAppend(items, {Str(gIconMeasureScale), Tr("Set Measurement Scale..."), CmdMeasureSetScale});
+    VecAppend(items, {Str(gIconAnnotLine), Tr("Calibrate Measurement Scale"), CmdMeasureCalibrate});
+    ev->layout = NewToolbarHoverMenu(win, items);
+}
+
 //--- the annotation buttons' color drop-down
 
 // Every annotation button that creates something with a color offers the colors
@@ -2579,10 +2634,10 @@ static void BuildToolbarLayout(MainWindow* win) {
             // Old toolbar: label HWND was text + kTextPaddingRight + kButtonSpacingX
             // (10dpi) so "Page:" and "/ N" were not flush against the edit.
             int pageGap = DpiScale(kTextPaddingRight) + DpiScale(kButtonSpacingX);
-            auto* label = new VirtText(Tr("Page:"), tb->platformFont);
+            // empty unless the document has chapters, see UpdateToolbarPageText()
+            auto* label = new VirtText(StrL(""), tb->platformFont);
             label->isRtl = box->rtl;
             label->SetColor(kColText, fg);
-            label->padding = {0, pageGap, 0, DpiScale(4)};
             label->id = PageInfoId;
             tb->pageLabel = label;
             box->AddChild(label);
@@ -2689,6 +2744,7 @@ static void BuildToolbarLayout(MainWindow* win) {
     mainRow->AddChild(box, 1);
 
     SetToolbarHoverDropdown(win, CmdSaveAnnotations, MkFunc1(BuildSaveHoverMenu, win));
+    SetToolbarHoverDropdown(win, CmdMeasureDistance, MkFunc1(BuildMeasureHoverMenu, win));
     // one strip for the two of them, so it doesn't jump when the mouse crosses
     // from one to the other
     SetToolbarHoverDropdown(win, CmdZoomIn, MkFunc1(BuildZoomHoverMenu, win), CmdZoomIn);

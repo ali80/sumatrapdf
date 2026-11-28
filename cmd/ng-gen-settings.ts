@@ -952,6 +952,13 @@ const annotations: Field[] = [
     .enum(["left", "center", "right"])
     .ver("3.7"),
   field(
+    "FreeTextRtlFont",
+    Str,
+    "Vazirmatn",
+    "font of free text in a right-to-left script (Persian, Arabic, Hebrew) that has no font chosen. " +
+      "Vazirmatn is built in; any installed font works. If empty, MuPDF picks a font with the script's glyphs",
+  ).ver("3.7"),
+  field(
     "PresetColors",
     Str,
     "#ffff00 #8bf05d #99defa #f199d2 #e24745 #ff0000 #0000ff #000000",

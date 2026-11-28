@@ -64,6 +64,7 @@
 #include "Tabs.h"
 #include "MainWindowCommon.h"
 #include "SignatureUI.h"
+#include "PdfTools.h"
 
 static void SafeDeleteTabsCtrl(TabsCtrl* tabsCtrl) {
     logf("SafeDeleteTabsCtrl: 0x%p\n", tabsCtrl);
@@ -794,7 +795,7 @@ AppCommandCtx NewAppCommandCtx(MainWindow* win, Point cursorPos) {
         ctx.hasUnsavedAnnotations = EngineHasUnsavedAnnotations(engine);
         ctx.hasRedactMarks = EngineHasRedactMarksNoWait(engine);
         ctx.hasUserRedactMarks = EngineHasUserRedactMarks(engine);
-        ctx.canUndo = EngineMupdfCanUndoNoWait(engine);
+        ctx.canUndo = EngineMupdfCanUndoNoWait(engine) || CanUndoPageEdit(win->CurrentTab());
         ctx.canRedo = EngineMupdfCanRedoNoWait(engine);
         ctx.isCursorOnPage = dm->GetPageNoByPoint(cursorPos) > 0;
         ctx.annotationUnderCursor = dm->GetAnnotationAtPos(cursorPos, nullptr);

@@ -163,6 +163,10 @@ struct WindowTab {
     SidebarView sidebarView = SidebarView::Bookmarks;
     // what checking the signatures found; set by a background job. Owned
     PdfSigResult* signatures = nullptr;
+    // page edits (PdfTools.cpp): the document before each, newest last, owned;
+    // empty means the file on disk. Only for pageEditEngine
+    Vec<Str> pageEditUndo;
+    EngineBase* pageEditEngine = nullptr;
 #endif
     // whether to auto-reload the document when the tab is selected
     bool reloadOnFocus = false;

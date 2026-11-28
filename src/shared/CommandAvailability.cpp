@@ -90,6 +90,7 @@ static const i32 gNoDocWhitelist[] = {
     CmdSetScreenshotHotkey,
     CmdStopReadAloud,
     CmdSumatraOnline,
+    CmdBatchProcess,
     0,
 };
 
@@ -230,6 +231,7 @@ static const i32 removeIfNoPrefsPerms[] = {
     CmdGoToPrevFavorite,
     CmdSumatraOnline,
     CmdDebugSaveSettings,
+    CmdAddStamp,
     0,
 };
 
@@ -260,6 +262,7 @@ static const i32 removeIfNoCopyPerms[] = {
 
 static const i32 removeIfNoDiskAccessPerm[] = {
     CmdRunPDFScript,
+    CmdBatchProcess,
     CmdNewWindow,
     CmdOpenFile,
     CmdOpenFileNoHistory,
@@ -298,6 +301,8 @@ static const i32 removeIfNoDiskAccessPerm[] = {
     CmdDebugShowCrashMiniDumps,
     CmdCopyTemporaryFileToNonTemporary,
     CmdShowGeneratedHTML,
+    CmdPdfInsertPages,
+    CmdPdfSplit,
     0,
 };
 
@@ -319,6 +324,8 @@ static const i32 removeIfAnnotsNotSupported[] = {
     CmdCreateAnnotImageFromClipboard,
     CmdInsertImage,
     CmdSignWithImage,
+    CmdAddStamp,
+    CmdToggleAnnotationLock,
     CmdAnnotationHighlightBrush,
     CmdFindAnnotation,
     CmdCutAnnotation,
@@ -326,6 +333,22 @@ static const i32 removeIfAnnotsNotSupported[] = {
     CmdPasteAnnotation,
     CmdUndo,
     CmdRedo,
+    CmdPdfRotatePageLeft,
+    CmdPdfRotatePageRight,
+    CmdPdfRotatePages,
+    CmdPdfCropPages,
+    CmdPdfInsertBlankPage,
+    CmdPdfInsertPages,
+    CmdPdfSplit,
+    CmdAddWatermark,
+    CmdAddHeaderFooter,
+    CmdAddPageNumbers,
+    CmdAddBatesNumbering,
+    CmdMeasureDistance,
+    CmdMeasurePerimeter,
+    CmdMeasureArea,
+    CmdMeasureSetScale,
+    CmdMeasureCalibrate,
     0,
 };
 
@@ -461,9 +484,15 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         return CommandVisibility::Show;
     }
 
-    if (cmdId == CmdInsertTextSnippet) {
+    if (cmdId == CmdInsertTextSnippet || cmdId == CmdInsertStamp) {
         return CommandVisibility::Hide;
     }
+#if defined(SUMATRA_NG)
+    // stamps and annotation locking are not ported to ng yet
+    if (cmdId == CmdAddStamp || cmdId == CmdToggleAnnotationLock) {
+        return CommandVisibility::Hide;
+    }
+#endif
     if (cmdId == CmdShowSignatures && !ctx.hasSignatures) {
         return CommandVisibility::Hide;
     }
@@ -477,7 +506,7 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         }
 #endif
     }
-    if (origCmdId == CmdInsertTextSnippet && !ctx.supportsAnnots) {
+    if ((origCmdId == CmdInsertTextSnippet || origCmdId == CmdInsertStamp) && !ctx.supportsAnnots) {
         return CommandVisibility::Hide;
     }
 
@@ -700,8 +729,57 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
             return CommandVisibility::Hide;
         }
     }
+    bool isPageEdit = cmdId >= CmdPdfRotatePageLeft && cmdId <= CmdPdfSplit;
+#if defined(SUMATRA_NG)
+    // page structure edits are not ported to ng yet
+    if (isPageEdit) {
+        return CommandVisibility::Hide;
+    }
+#endif
+    if (isPageEdit && !ctx.isPdf) {
+        return CommandVisibility::Hide;
+    }
+    bool isPageMark = cmdId >= CmdAddWatermark && cmdId <= CmdAddBatesNumbering;
+#if defined(SUMATRA_NG)
+    // page marks are not ported to ng yet
+    if (isPageMark) {
+        return CommandVisibility::Hide;
+    }
+#endif
+    if (isPageMark && !ctx.isPdf) {
+        return CommandVisibility::Hide;
+    }
+    bool isBookmarkEdit = cmdId >= CmdTocAddBookmark && cmdId <= CmdTocSetBookmarkDest;
+#if defined(SUMATRA_NG)
+    // editing bookmarks is not ported to ng yet
+    if (isBookmarkEdit) {
+        return CommandVisibility::Hide;
+    }
+#endif
+    if (isBookmarkEdit && (!ctx.isPdf || !ctx.supportsAnnots || !CanAccessDisk())) {
+        return CommandVisibility::Hide;
+    }
+    if (isBookmarkEdit && cmdId != CmdTocAddBookmark && !ctx.hasToc) {
+        return CommandVisibility::Hide;
+    }
+#if defined(SUMATRA_NG)
+    // batch processing is not ported to ng yet
+    if (cmdId == CmdBatchProcess) {
+        return CommandVisibility::Hide;
+    }
+#endif
+    bool isMeasure = cmdId >= CmdMeasureDistance && cmdId <= CmdMeasureCalibrate;
+#if defined(SUMATRA_NG)
+    // measuring is not ported to ng yet
+    if (isMeasure) {
+        return CommandVisibility::Hide;
+    }
+#endif
+    if (isMeasure && !ctx.isPdf) {
+        return CommandVisibility::Hide;
+    }
     if (ctx.pageCount < 2) {
-        if (cmdId == CmdPdfDeletePages || cmdId == CmdPdfExtractPages) {
+        if (cmdId == CmdPdfDeletePages || cmdId == CmdPdfExtractPages || cmdId == CmdPdfSplit) {
             return CommandVisibility::Hide;
         }
     }
@@ -807,7 +885,8 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         }
     }
 
-    if (cmdId == CmdDeleteAnnotation && !ctx.annotationUnderCursor && !ctx.selectedAnnotation) {
+    bool needsAnnot = cmdId == CmdDeleteAnnotation || cmdId == CmdToggleAnnotationLock;
+    if (needsAnnot && !ctx.annotationUnderCursor && !ctx.selectedAnnotation) {
         return MapForSurface(CommandVisibility::Disable, surface);
     }
 

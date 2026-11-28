@@ -837,6 +837,9 @@ static int PopupPickSeq(MainWindow* win, Point screen, SeqStrings names, int cur
 
 constexpr UINT kFontMenuCurrent = 100;
 constexpr UINT kFontMenuOther = 101;
+constexpr UINT kFontMenuVazirmatn = 102;
+// built in (ext/vazirmatn), for Persian / Arabic text
+#define kVazirmatnFamily "Vazirmatn"
 
 // the Windows font dialog; false if canceled
 static bool ChooseSystemFont(HWND hwnd, Str& family, int& style) {
@@ -888,7 +891,9 @@ static void PickFreeTextFont(AnnotEditToolbar* tb, Annotation* annot, Point scre
         AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0), (UINT)(idx + 1), ToWStrTemp(name).s);
         idx++;
     }
-    if (!isBase14) {
+    bool isVazirmatn = str::EqI(family, StrL(kVazirmatnFamily));
+    AppendMenuW(menu, MF_STRING | (isVazirmatn ? MF_CHECKED : 0), kFontMenuVazirmatn, WStrL(L"Vazirmatn").s);
+    if (!isBase14 && !isVazirmatn) {
         AppendMenuW(menu, MF_STRING | MF_CHECKED, kFontMenuCurrent, ToWStrTemp(family).s);
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -908,6 +913,9 @@ static void PickFreeTextFont(AnnotEditToolbar* tb, Annotation* annot, Point scre
     switch (cmd) {
         case kFontMenuCurrent:
             return;
+        case kFontMenuVazirmatn:
+            family = StrL(kVazirmatnFamily);
+            break;
         case kFontMenuOther: {
             Str prevFamily = family;
             if (!ChooseSystemFont(hwnd, family, style)) {

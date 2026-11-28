@@ -45,4 +45,8 @@ void SidebarPagesChanged(MainWindow*);
 void ClearSidebarThumbnails(MainWindow*);
 void UpdateSidebarColors(MainWindow*);
 bool ThumbnailsTakeKey(MainWindow*, HWND, WPARAM key);
+bool TocBookmarkCommand(MainWindow*, int cmdId);
+bool TocTreeTakesKey(MainWindow*, HWND, WPARAM key);
+TempStr TocSelectResultTemp(MainWindow*, int itemNo, Str labelText, int* exitCodeOut);
+TempStr TocDragResultTemp(MainWindow*, int fromNo, int toNo, int pos, Str mode, int* exitCodeOut);
 #endif

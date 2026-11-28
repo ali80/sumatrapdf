@@ -10,6 +10,7 @@
 #include "gui/Layout.h"
 #include "gui/win/WinGui.h"
 #include "gui/PlatformFont.h"
+#include "base/Pixmap.h"
 #include "gui/Gfx.h"
 #include "gui/GuiColors.h"
 #include "gui/VirtCtrl.h"
@@ -123,7 +124,6 @@ bool TabCtrl::IsUnderMouse() {
 
 Color TabCtrl::BgColor() {
     Color selected = GetColor(kColTabBg);
-    Color inactive = GetColor(kColTabInactiveBg);
     bool isSelected = IsSelected();
     bool isUnderMouse = IsUnderMouse();
     // a tab with a color of its own keeps it, shaded when it isn't selected
@@ -136,7 +136,9 @@ Color TabCtrl::BgColor() {
     if (isSelected) {
         return selected;
     }
-    return isUnderMouse ? AccentColor(inactive, 10) : inactive;
+    // inactive tabs sit flat on the strip, so the selected one stands out by its
+    // accent bar instead of reading as the odd one out; hover shades them
+    return isUnderMouse ? AccentColor(selected, 8) : selected;
 }
 
 Size TabCtrl::GetIdealSize() {
@@ -160,6 +162,11 @@ static int CloseGlyphPad(int closeDx) {
 static int CloseRoomDx(int tabDy) {
     int closeDx = CloseGlyphDx(tabDy);
     return closeDx + CloseGlyphPad(closeDx) + DpiScale(4);
+}
+
+// TabInfo::svgIcon size: about half the tab height, like a toolbar icon
+static int TabIconDx(int tabDy) {
+    return RoundUp(std::max(DpiScale(14), tabDy / 2), 2);
 }
 
 // the ✕ is inset from the tab's edge, but its hit area is the whole gutter
@@ -220,6 +227,12 @@ void TabCtrl::Paint(VirtPaintCtx& ctx) {
     Rect r = ctx.bounds;
     Color tabBgCol = BgColor();
     Color textColor = TabTextColorForBackground(GetColor(kColTabText), tabBgCol);
+    bool isSelected = IsSelected();
+    bool plainColor = IsSpecialColor(ti->tabColor);
+    // inactive titles are muted so the selected one reads first
+    if (!isSelected && plainColor) {
+        textColor = AccentColor(textColor, 35);
+    }
     if (ti->isError) {
         // a tab whose document failed to load shows its title in red, shaded
         // to stay readable on light and dark tab backgrounds
@@ -227,6 +240,12 @@ void TabCtrl::Paint(VirtPaintCtx& ctx) {
     }
 
     gfx->FillRect(r, tabBgCol);
+    if (isSelected && plainColor) {
+        int barDy = DpiScale(3);
+        int inset = DpiScale(6);
+        Rect bar{r.x + inset, r.Bottom() - barDy, std::max(0, r.dx - (2 * inset)), barDy};
+        gfx->FillRect(bar, GetColor(kColTabAccent));
+    }
 
     bool isRtl = IsTabsRtl(hwnd);
     PlatformFont* font = tabsCtrl->GetFont();
@@ -288,7 +307,17 @@ void TabCtrl::Paint(VirtPaintCtx& ctx) {
         }
         fmt = gfxTextEllipsis | gfxTextVCenter | gfxTextCenter;
     }
-    gfx->DrawText(ti->text, rFile, fmt, font, textColor);
+    Pixmap* icon = nullptr;
+    if (ti->svgIcon && tabsCtrl->iconPixmap) {
+        icon = tabsCtrl->iconPixmap(ti->svgIcon, TabIconDx(r.dy), textColor, tabBgCol);
+    }
+    if (icon) {
+        int x = rFile.x + ((rFile.dx - icon->width) / 2);
+        int y = r.y + ((r.dy - icon->height) / 2);
+        gfx->DrawPixmap(icon, {x, y, icon->width, icon->height});
+    } else {
+        gfx->DrawText(ti->text, rFile, fmt, font, textColor);
+    }
     if (pageDx > 0) {
         Color pageCol = AccentColor(textColor, 40);
         u32 pageFmt = gfxTextVCenter | gfxTextNoClip | (isRtl ? gfxTextRight : gfxTextLeft);
@@ -522,7 +551,8 @@ static int FitToLabelDx(TabsCtrl* tabs, TabInfo* ti, int tabDy) {
     }
     constexpr float kPxPerPt = 96.f / 72.f;
     int rem = DpiScale((int)(font->GetSize() * kPxPerPt + 0.5f));
-    int dx = PlatformFontMeasureText(font, ti->text).dx + (2 * rem);
+    int labelDx = ti->svgIcon ? TabIconDx(tabDy) : PlatformFontMeasureText(font, ti->text).dx;
+    int dx = labelDx + (2 * rem);
     if (!ti->isPinned) {
         dx += CloseRoomDx(tabDy);
     }

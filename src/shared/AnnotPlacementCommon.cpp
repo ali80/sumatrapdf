@@ -122,8 +122,12 @@ AnnotPlacementKind PlacementKindFromCommand(int cmdId) {
         case CmdCreateAnnotFileAttachment:
             return AnnotPlacementKind::FileAttachment;
         case CmdCreateAnnotLine:
+        case CmdMeasureDistance:
+        case CmdMeasureCalibrate:
             return AnnotPlacementKind::Line;
         case CmdCreateAnnotPolyLine:
+        case CmdMeasurePerimeter:
+        case CmdMeasureArea:
             return AnnotPlacementKind::PolyLine;
         case CmdCreateAnnotSquare:
         case CmdCreateAnnotCircle:
@@ -184,8 +188,23 @@ bool HasPreview(AnnotPlacementKind kind) {
 }
 
 Str PlacementNotification(AnnotPlacementKind kind, bool circle, int cmdId) {
-    if (OrigCommandId(cmdId) == CmdCreateAnnotRedact) {
-        return Tr("Mark content for redaction. Drag or click twice. **Esc** to cancel.");
+    switch (OrigCommandId(cmdId)) {
+        case CmdCreateAnnotRedact:
+            return Tr("Mark content for redaction. Drag or click twice. **Esc** to cancel.");
+        case CmdMeasureDistance:
+            return Tr(
+                "Measure distance: click the start and the end. **Shift** to snap to multiples of 45 degrees. "
+                "**Esc** to cancel.");
+        case CmdMeasureCalibrate:
+            return Tr("Calibrate the scale: click both ends of a distance you know. **Esc** to cancel.");
+        case CmdMeasurePerimeter:
+            return Tr(
+                "Measure perimeter: click each point. **Double-click**, **right-click** or **Enter** to finish, "
+                "**Ctrl+click** to close it. **Esc** to cancel.");
+        case CmdMeasureArea:
+            return Tr(
+                "Measure area: click each corner. **Double-click**, **right-click** or **Enter** to finish. "
+                "**Esc** to cancel.");
     }
     switch (kind) {
         case AnnotPlacementKind::Stamp:
@@ -368,7 +387,8 @@ bool AnnotationPlacementFillCreate(MainWindow* win, AnnotationType type, Point& 
             args.lineEnd = lineEndOnPage;
             return true;
         case AnnotPlacementKind::PolyLine:
-            if (type != AnnotationType::PolyLine || len(p.points) < 2) {
+            // an area measurement makes a polygon from the path
+            if ((type != AnnotationType::PolyLine && type != AnnotationType::Polygon) || len(p.points) < 2) {
                 return false;
             }
             pageNo = p.pageNo;

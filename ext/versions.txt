@@ -158,3 +158,9 @@ gpui-kit-cpp-dist main    2026-10-05
   https://github.com/kjk/gpui-kit-cpp-dist
   commit 49d5540c4e439bc6d947676a06ff3e43e42cf56e
   vendored into ext/gpui for ng; update with bun cmd/ng-update-gpui.ts
+
+vazirmatn       33.003     2022-06-22
+  https://github.com/rastikerdar/vazirmatn/releases/tag/v33.003
+  fonts/ttf/Vazirmatn-Regular.ttf and -Bold.ttf, plus OFL.txt (SIL Open Font License).
+  Packed into the embedded archive by cmd/pack-embedded-prebuild.cmd; the Persian /
+  Arabic font for annotation text and the Arabic-script fallback on Windows

@@ -379,6 +379,7 @@ static const FieldInfo gAnnotationsFields[] = {
     {offsetof(Annotations, freeTextBorderWidth), SettingType::Int, 1},
     {offsetof(Annotations, freeTextAlignment), SettingType::String, (intptr_t)"left", false,
      gEnumAnnotationsFreeTextAlignment, nullptr},
+    {offsetof(Annotations, freeTextRtlFont), SettingType::String, (intptr_t)"Vazirmatn"},
     {offsetof(Annotations, presetColors), SettingType::String,
      (intptr_t)"#ffff00 #8bf05d #99defa #f199d2 #e24745 #ff0000 #0000ff #000000"},
     {offsetof(Annotations, textIconColor), SettingType::Color, (intptr_t)""},
@@ -402,12 +403,12 @@ static const FieldInfo gAnnotationsFields[] = {
 };
 static const StructInfo gAnnotationsInfo = {
     sizeof(Annotations),
-    27,
+    28,
     gAnnotationsFields,
     "HighlightColor\0UnderlineColor\0SquigglyColor\0StrikeOutColor\0FreeTextColor\0FreeTextBackgroundColor\0FreeTextOpa"
-    "city\0FreeTextSize\0FreeTextBorderWidth\0FreeTextAlignment\0PresetColors\0TextIconColor\0LineColor\0PolyLineColor"
-    "\0SquareColor\0CircleColor\0PolygonColor\0InkColor\0InkColors\0InkBorderWidth\0StampColor\0CaretColor\0FileAttachm"
-    "entColor\0TextIconType\0DefaultAuthor\0SignatureImage\0PopupFontSize",
+    "city\0FreeTextSize\0FreeTextBorderWidth\0FreeTextAlignment\0FreeTextRtlFont\0PresetColors\0TextIconColor\0LineColo"
+    "r\0PolyLineColor\0SquareColor\0CircleColor\0PolygonColor\0InkColor\0InkColors\0InkBorderWidth\0StampColor\0CaretCo"
+    "lor\0FileAttachmentColor\0TextIconType\0DefaultAuthor\0SignatureImage\0PopupFontSize",
     "color of newly created highlight annotations. Use an #aarrggbb value to set default opacity (00 = transparent, FF "
     "= opaque); #rrggbb is fully opaque\0color of newly created underline annotations. #aarrggbb sets default opacity "
     "the same way as HighlightColor\0color of newly created squiggly underline annotations. #aarrggbb sets default "
@@ -417,10 +418,12 @@ static const StructInfo gAnnotationsInfo = {
     "(invisible), 50 - half transparent, 100 - fully opaque\0font size of free text annotations, in points\0border "
     "width of free text annotations, in points\0how text is aligned in newly created free text annotations (Text "
     "Alignment in the compact property row): left, center or right. Right-to-left scripts (Arabic, Hebrew, Persian) "
-    "want right\0colors offered by the drop-down on the annotation toolbar's buttons, separated by space. Picking one "
-    "sets the color of new annotations of that type. The color a button currently makes annotations in is added when "
-    "it is missing\0color of newly created text (sticky note) annotations\0color of newly created line annotations. If "
-    "not set, the PDF engine's default (red) is used\0color of newly created polyline annotations. If not set, the PDF "
+    "want right\0font of free text in a right-to-left script (Persian, Arabic, Hebrew) that has no font chosen. "
+    "Vazirmatn is built in; any installed font works. If empty, MuPDF picks a font with the script's glyphs\0colors "
+    "offered by the drop-down on the annotation toolbar's buttons, separated by space. Picking one sets the color of "
+    "new annotations of that type. The color a button currently makes annotations in is added when it is "
+    "missing\0color of newly created text (sticky note) annotations\0color of newly created line annotations. If not "
+    "set, the PDF engine's default (red) is used\0color of newly created polyline annotations. If not set, the PDF "
     "engine's default (red) is used\0color of newly created square annotations. If not set, the PDF engine's default "
     "(red) is used\0color of newly created circle annotations. If not set, the PDF engine's default (red) is "
     "used\0color of newly created polygon annotations. If not set, the PDF engine's default (red) is used\0color of "
@@ -957,7 +960,7 @@ static const char* gEnumSettingsTranslateEngine[] = {
     "", "Google", "DeepL", "Grok Build", "Claude Code", "OpenAI Codex", "Antigravity", nullptr};
 static const FieldInfo gSettingsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-1.html"},
     {(size_t)-1, SettingType::Comment, 0},
     {offsetof(Settings, defaultDisplayMode), SettingType::String, (intptr_t)"automatic", false,
      gEnumSettingsDefaultDisplayMode, nullptr},

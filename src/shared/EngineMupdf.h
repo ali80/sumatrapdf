@@ -214,6 +214,11 @@ class EngineMupdf : public EngineBase {
     // used to track "dirty" state of annotations. not perfect because if we add and delete
     // the same annotation, we should be back to 0
     bool modifiedAnnotations = false;
+    // built from an in-memory edit of the pages (EngineMupdfNewEdited): the
+    // file on disk is not this document, so saving rewrites it whole
+    bool pagesEdited = false;
+    // bookmarks were edited: undo / redo may change the outline
+    bool outlineEdited = false;
 
     // set when a Redact annotation is created in this editing session. Apply
     // Redactions is offered for marks the user made, not for marks that came

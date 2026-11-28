@@ -170,6 +170,7 @@ void ThemeApplyPlatformColors() {
     gColsTab[kColTabText] = text;
     gColsTab[kColTabBg] = ThemeActiveTabBackgroundColor();
     gColsTab[kColTabInactiveBg] = ThemeInactiveTabBackgroundColor();
+    gColsTab[kColTabAccent] = ThemeAccentColor();
 
     gColsWin[kColWinText] = text;
     gColsWin[kColWinBg] = ctlBg;

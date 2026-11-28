@@ -353,8 +353,36 @@ enum {
     CmdNewTab = 547,
     CmdShowSignatures = 548,
     CmdOpenFromURL = 549,
+    CmdInsertStamp = 550,
+    CmdAddStamp = 551,
+    CmdPdfRotatePageLeft = 552,
+    CmdPdfRotatePageRight = 553,
+    CmdPdfRotatePages = 554,
+    CmdPdfCropPages = 555,
+    CmdPdfInsertBlankPage = 556,
+    CmdPdfInsertPages = 557,
+    CmdPdfSplit = 558,
+    CmdAddWatermark = 559,
+    CmdAddHeaderFooter = 560,
+    CmdAddPageNumbers = 561,
+    CmdAddBatesNumbering = 562,
+    CmdTocAddBookmark = 563,
+    CmdTocRenameBookmark = 564,
+    CmdTocDeleteBookmark = 565,
+    CmdTocMoveBookmarkUp = 566,
+    CmdTocMoveBookmarkDown = 567,
+    CmdTocIndentBookmark = 568,
+    CmdTocOutdentBookmark = 569,
+    CmdTocSetBookmarkDest = 570,
+    CmdToggleAnnotationLock = 571,
+    CmdMeasureDistance = 572,
+    CmdMeasurePerimeter = 573,
+    CmdMeasureArea = 574,
+    CmdMeasureSetScale = 575,
+    CmdMeasureCalibrate = 576,
+    CmdBatchProcess = 577,
 
-    CmdLast = 549,
+    CmdLast = 577,
     CmdFirstCustom = CmdLast + 100,
 
     // aliases, at the end to not mess ordering
@@ -450,6 +478,9 @@ CustomCommand* FindCustomCommand(int cmdId);
 void FreeCustomCommands();
 CommandArg* NewStringArg(Str name, Str val);
 CommandArg* NewFloatArg(Str name, float val);
+CommandArg* NewIntArg(Str name, int val);
+CommandArg* NewBoolArg(Str name, bool val);
+CommandArg* NewColorArg(Str name, ParsedColor col);
 void InsertArg(CommandArg** firstPtr, CommandArg* arg);
 
 CustomCommand* CreateCommandFromDefinition(Str definition);
@@ -466,6 +497,12 @@ void GetCommandsWithOrigId(Vec<CustomCommand*>& commands, int origId);
 #define kCmdArgTextSize StrL("textsize")
 // TextSnippets: the text a CmdInsertTextSnippet inserts
 #define kCmdArgText StrL("text")
+// Stamps: the image a CmdInsertStamp places and its width in points
+#define kCmdArgImage StrL("image")
+#define kCmdArgWidth StrL("width")
+#define kCmdArgLocked StrL("locked")
+// page marks: pages to mark with the last used values, no dialog, e.g. "all" or "2-"
+#define kCmdArgPages StrL("pages")
 #define kCmdArgBorderWidth StrL("borderwidth")
 #define kCmdArgAlignment StrL("alignment")
 #define kCmdArgInteriorColor StrL("interiorcolor")

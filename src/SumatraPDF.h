@@ -75,6 +75,7 @@ struct RenderCache;
 struct WindowTab;
 struct SessionData;
 struct Flags;
+class EngineBase;
 
 // all defined in SumatraPDF.cpp
 extern Flags* gCli;
@@ -175,6 +176,7 @@ int ToolbarPositionFromPrefs();
 bool ToolbarAtBottom();
 void UpdateTabFileDisplayStateForTab(WindowTab* tab);
 void ReloadDocument(MainWindow* win, bool autoRefresh, bool canAskForPassword = true);
+void ReloadDocumentWithEngine(MainWindow* win, EngineBase* engine);
 bool AutoReloadFileStillChanging(WindowTab* tab);
 void DeleteControllerAsync(DocController* ctrl);
 void ToggleFullScreen(MainWindow* win, bool presentation = false);
@@ -342,6 +344,11 @@ void ShowErrorLoadingNotification(MainWindow* win, Str path, bool noSavePrefs, b
 void ShowFileInFolder(MainWindow* win, Str path);
 void SmartZoom(MainWindow* win, float factor, Point* pt, bool smartZoom);
 TempStr GetSumatraDataDirTemp();
+TempStr PickImageFilePathTemp(HWND hwnd);
+struct Annotation;
+struct Stamp;
+enum class PdfMarkAnchor;
+Annotation* AddStampToPage(EngineBase* engine, Stamp* st, int pageNo, PdfMarkAnchor anchor, float margin, bool locked);
 TempStr GetSumatraBuildSpecificDirTemp();
 
 extern Kind kNotifTemporaryFile;

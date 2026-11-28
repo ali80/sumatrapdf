@@ -171,7 +171,7 @@ bool CmdIdInList(uintptr_t cmdId, uintptr_t* idsList, int n) {
 // cursor's position after the context menu has closed.
 bool CommandUsesContextMenuPoint(int cmdId) {
     CustomCommand* cmd = FindCustomCommand(cmdId);
-    if (cmd && cmd->origId == CmdInsertTextSnippet) {
+    if (cmd && (cmd->origId == CmdInsertTextSnippet || cmd->origId == CmdInsertStamp)) {
         return true;
     }
     if (cmdId == CmdAnnotationHighlightBrush) {
@@ -183,8 +183,8 @@ bool CommandUsesContextMenuPoint(int cmdId) {
         return true;
     }
     return cmdId == CmdDeleteAnnotation || cmdId == CmdCreateAnnotImageFromClipboard || cmdId == CmdInsertImage ||
-           cmdId == CmdSignWithImage || cmdId == CmdPasteAnnotation || cmdId == CmdCopyAnnotation ||
-           cmdId == CmdCutAnnotation;
+           cmdId == CmdSignWithImage || cmdId == CmdAddStamp || cmdId == CmdToggleAnnotationLock ||
+           cmdId == CmdPasteAnnotation || cmdId == CmdCopyAnnotation || cmdId == CmdCutAnnotation;
 }
 
 // note: IDM_VIEW_SINGLE_PAGE - IDM_VIEW_CONTINUOUS and also

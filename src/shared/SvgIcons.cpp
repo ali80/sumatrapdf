@@ -445,6 +445,30 @@ const char* gIconAnnotPolyLine =
   <circle cx="20" cy="6" r="1.2" />
 </svg>)";
 
+// a ruler
+const char* gIconMeasure =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M3 15l12 -12l6 6l-12 12z" />
+  <path d="M7 11l2 2" />
+  <path d="M10 8l2 2" />
+  <path d="M13 5l2 2" />
+  <path d="M8.5 9.5l1 1" />
+  <path d="M11.5 6.5l1 1" />
+</svg>)";
+
+// a dimension line with its value: the drawing scale
+const char* gIconMeasureScale =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M4 16h16" />
+  <path d="M4 13v6" />
+  <path d="M20 13v6" />
+  <path d="M7 16l2 -1.5v3z" />
+  <path d="M17 16l-2 -1.5v3z" />
+  <path d="M8 9h3" />
+  <path d="M13 9h3" />
+  <path d="M12 5v6" />
+</svg>)";
+
 const char* gIconAnnotInk =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <path d="M4 17c4 -8 5 -11 7 -11c3 0 -2 10 0 10c1.5 0 3 -6 4.5 -6c2.5 0 -1 6 1 6c1 0 2 -2 3.5 -3" />

@@ -2115,6 +2115,10 @@ void DeleteCachedFiles(MainWindow* win) {
     ShowTemporaryNotification(win, msg, kNotif5SecsTimeOut);
 }
 
+static void TocChangedAfterUndo(DisplayModel* dm) {
+    dm->cb->TocChanged(dm);
+}
+
 void UndoRedoInTab(WindowTab* tab, bool redo) {
     if (!tab) {
         return;
@@ -2130,6 +2134,12 @@ void UndoRedoInTab(WindowTab* tab, bool redo) {
     }
     bool can = redo ? EngineMupdfCanRedo(engine) : EngineMupdfCanUndo(engine);
     if (!can) {
+#if !defined(SUMATRA_NG)
+        // past the edited document's own history: before the last page edit
+        if (!redo && UndoPageEditInTab(tab)) {
+            return;
+        }
+#endif
         UndoRedoUnavailable(win, redo);
         return;
     }
@@ -2150,6 +2160,10 @@ void UndoRedoInTab(WindowTab* tab, bool redo) {
     }
     // the wrapper deletes above mark the document modified; the journal knows better
     EngineMupdfRefreshModifiedState(engine);
+    // the step may have been a bookmark edit
+    if (EngineMupdfOutlineEdited(engine)) {
+        EngineMupdfReloadOutline(engine, MkFunc0(TocChangedAfterUndo, dm));
+    }
     DeleteOldSelectionInfo(win, true);
     RefreshAnnotationLists(tab);
     NotifyAnnotationsChanged(tab);

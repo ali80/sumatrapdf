@@ -101,6 +101,8 @@ const args = [
     "LogPerfFile", "log-perf-file",
     "ConfigureRestrictedUse", "configure-restricted-use",
     "WithThumbnails", "with-thumbnails",
+    "Batch", "batch",
+    "BatchOut", "batch-out",
 ];
 
 function generateCode(): string {

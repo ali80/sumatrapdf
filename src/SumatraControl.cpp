@@ -74,6 +74,7 @@
 #include "PerfLog.h"
 #include "BrightnessContrastDialogCommon.h"
 #include "OpenFromUrlCommon.h"
+#include "TableOfContents.h"
 #include "SumatraControl.h"
 #include "SumatraControlCommon.h"
 
@@ -397,8 +398,10 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
         AnnotationType tp = Type(a);
         bool isMarkup = tp == AnnotationType::Highlight || tp == AnnotationType::Underline ||
                         tp == AnnotationType::Squiggly || tp == AnnotationType::StrikeOut;
+        // a distance measurement is a Line; other lines are left out
+        bool isMeasureLine = tp == AnnotationType::Line && GetMeasureKind(a) != MeasureKind::None;
         bool isShape = tp == AnnotationType::Square || tp == AnnotationType::Circle || tp == AnnotationType::Polygon ||
-                       tp == AnnotationType::PolyLine || tp == AnnotationType::Ink;
+                       tp == AnnotationType::PolyLine || tp == AnnotationType::Ink || isMeasureLine;
         bool isStamp = tp == AnnotationType::Stamp;
         bool isRedact = tp == AnnotationType::Redact;
         bool isFileAttachment = tp == AnnotationType::FileAttachment;
@@ -423,6 +426,8 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
             typeName = StrL("Polygon");
         } else if (tp == AnnotationType::PolyLine) {
             typeName = StrL("PolyLine");
+        } else if (tp == AnnotationType::Line) {
+            typeName = StrL("Line");
         } else if (tp == AnnotationType::Ink) {
             typeName = StrL("Ink");
         } else if (tp == AnnotationType::Stamp) {
@@ -463,6 +468,15 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
                     out.Append(fmt(i == 0 ? "%g,%g" : ";%g,%g", pts[i].x, pts[i].y));
                 }
                 out.Append(StrL("\n"));
+            }
+            MeasureKind measureKind = GetMeasureKind(a);
+            MeasureScale measureScale;
+            if (measureKind != MeasureKind::None && GetMeasureScale(a, measureScale)) {
+                PointF lineStart, lineEnd;
+                GetLinePoints(a, lineStart, lineEnd);
+                out.Append(fmt("measure kind=%d ratio=%s unit=%s ptToUnit=%g line=%g,%g,%g,%g contents=%s\n",
+                               (int)measureKind, Str(measureScale.ratio), Str(measureScale.unit), measureScale.ptToUnit,
+                               lineStart.x, lineStart.y, lineEnd.x, lineEnd.y, Contents(a)));
             }
             if (tp == AnnotationType::Ink) {
                 Vec<int> strokeCounts;
@@ -680,6 +694,13 @@ enum class ControlCmd : u16 {
     TestTabWidths = 149,
     // [url, dir]: Open from URL as the dialog's Download starts it
     TestOpenFromUrl = 150,
+    // [itemNo, labelText]: selects the itemNo-th bookmark (pre-order, 1-based;
+    // 0 keeps the selection), commits labelText to an open rename edit and
+    // lists the bookmarks tree
+    TestTocSelect = 151,
+    // [fromNo, toNo, pos, mode]: drags a bookmark in the bookmarks tree, see
+    // TocDragResultTemp()
+    TestTocDrag = 152,
 };
 
 static_assert((u16)ControlCmd::Quit == (u16)ControlFrameCmd::Quit);
@@ -1045,6 +1066,30 @@ static void ExecuteControlRequest(ControlRequest* req) {
         case ControlCmd::TestSignatureStatus: {
             MainWindow* win = len(gWindows) > 0 ? gWindows[0] : nullptr;
             AppendTestResult(req, 0, win ? SignatureUiStateTemp(win, StringArg(req, 0)) : TempStr{});
+            break;
+        }
+
+        case ControlCmd::TestTocSelect: {
+            MainWindow* win = len(gWindows) > 0 ? gWindows[0] : nullptr;
+            i32 itemNo = 0;
+            IntArg(req, 0, itemNo);
+            int exitCode = 1;
+            TempStr res = win ? TocSelectResultTemp(win, itemNo, StringArg(req, 1), &exitCode) : TempStr{};
+            AppendTestResult(req, exitCode, res);
+            break;
+        }
+
+        case ControlCmd::TestTocDrag: {
+            MainWindow* win = len(gWindows) > 0 ? gWindows[0] : nullptr;
+            i32 fromNo = 0;
+            i32 toNo = 0;
+            i32 pos = 0;
+            IntArg(req, 0, fromNo);
+            IntArg(req, 1, toNo);
+            IntArg(req, 2, pos);
+            int exitCode = 1;
+            TempStr res = win ? TocDragResultTemp(win, fromNo, toNo, pos, StringArg(req, 3), &exitCode) : TempStr{};
+            AppendTestResult(req, exitCode, res);
             break;
         }
 
@@ -1691,6 +1736,12 @@ static void ExecuteControlRequest(ControlRequest* req) {
                 break;
             }
             int cmdId = GetCommandIdByName(name);
+            // a command made from settings by its name, e.g. a Stamps entry
+            for (CustomCommand* c = gFirstCustomCommand; cmdId <= 0 && c; c = c->next) {
+                if (len(c->name) > 0 && str::Eq(c->name, name)) {
+                    cmdId = c->id;
+                }
+            }
             if (cmdId <= 0 && str::IndexOfChar(name, ' ') >= 0) {
                 CustomCommand* custom = CreateCommandFromDefinition(name);
                 if (custom) {

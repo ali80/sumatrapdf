@@ -705,7 +705,7 @@ bool NudgeSelectedAnnotation(MainWindow* win, WPARAM key) {
     if (!dm || !AnnotationIsLive(annot) || win->annotationBeingDragged) {
         return false;
     }
-    if (!AnnotationCanBeMoved(annot->type) || annot->type == AnnotationType::Widget) {
+    if (!AnnotationCanBeMoved(annot->type) || annot->type == AnnotationType::Widget || IsLocked(annot)) {
         return false;
     }
 
@@ -1532,8 +1532,9 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     // before hit-testing other annotations: otherwise an overlapping annot
     // steals the click, selection jumps, and we resize the wrong one (#5818).
     ResizeHandle resizeHandle = ResizeHandle::None;
-    if (tab->selectedAnnotation && AnnotationCanBeResized(tab->selectedAnnotation->type)) {
-        resizeHandle = GetResizeHandleAt(win, pt, tab->selectedAnnotation);
+    Annotation* sel = tab->selectedAnnotation;
+    if (sel && AnnotationCanBeResized(sel->type) && !IsLocked(sel)) {
+        resizeHandle = GetResizeHandleAt(win, pt, sel);
     }
     if (resizeHandle != ResizeHandle::None) {
         StartAnnotationResize(win, tab->selectedAnnotation, pt, resizeHandle);
@@ -1573,6 +1574,11 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
         // (highlight and friends) lie on top of text, where a click has to
         // stay a click on the text
         SetSelectedAnnotation(tab, annot);
+    }
+    if (isMoveableAnnot && IsLocked(annot)) {
+        // selected, so it can be unlocked, but it stays where it is
+        win->textDragPending = false;
+        return;
     }
 
     if (isMoveableAnnot) {
@@ -2644,7 +2650,7 @@ NO_INLINE static void PaintCurrentEditAnnotationMark(WindowTab* tab, HDC hdc, Di
         // it might not have zoom etc. calculated yet
         return;
     }
-    bool canResize = AnnotationCanBeResized(annot->type);
+    bool canResize = AnnotationCanBeResized(annot->type) && !IsLocked(annot);
     MainWindow* win = tab->win;
     bool draggingLine = win && win->annotationBeingResized && IsLineEndpointHandle((ResizeHandle)win->resizeHandle) &&
                         annot->type == AnnotationType::Line;
@@ -3172,7 +3178,7 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     Annotation* selected = tab->selectedAnnotation;
 
     // Check if hovering over resize handle of selected annotation
-    if (selected && AnnotationCanBeResized(selected->type)) {
+    if (selected && AnnotationCanBeResized(selected->type) && !IsLocked(selected)) {
         ResizeHandle handle = GetResizeHandleAt(win, pt, selected);
         if (handle != ResizeHandle::None) {
             SetCursorCached(GetCursorForResizeHandle(handle));

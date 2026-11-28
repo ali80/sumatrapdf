@@ -37,6 +37,7 @@
 #include "FileHistory.h"
 #include "Theme.h"
 #include "Translations.h"
+#include "SvgIcons.h"
 #include "HomePage.h"
 #include "Tabs.h"
 #include "MenuDefs.h"
@@ -513,6 +514,9 @@ void CreateTabbar(MainWindow* win) {
     tabsCtrl->onContextMenu = MkFunc1(TabsContextMenu, tabsCtrl);
     tabsCtrl->onTabMigration = MkFunc1(MainWindowTabMigration, win);
     tabsCtrl->onPlusClick = MkFunc0<MainWindow>(OnTabsPlusClick, win);
+    tabsCtrl->iconPixmap = [](const char* svg, int dx, Color fg, Color bg) {
+        return GetCachedPixmapForSvg(Str(svg), dx, dx, fg, bg);
+    };
     tabsCtrl->Create(args);
     win->tabsCtrl = tabsCtrl;
     win->tabSelectionHistory = new Vec<WindowTab*>();
@@ -598,7 +602,8 @@ static WindowTab* InsertHomeTab(MainWindow* win, int idx, HomeTabKind kind, bool
     bool isPinned = kind == HomeTabKind::Pinned;
     TabInfo* newTab = new TabInfo();
     newTab->text = str::Dup(StrL("Home"));
-    newTab->tooltip = {};
+    newTab->svgIcon = gIconHome;
+    newTab->tooltip = str::Dup(Tr("Home"));
     newTab->isPinned = isPinned;
     newTab->canClose = true;
     // every Home tab is sized to its label; the extra ones keep room for a ✕ (#6469)

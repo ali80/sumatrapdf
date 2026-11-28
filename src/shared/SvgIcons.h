@@ -57,6 +57,8 @@ extern const char* gIconAnnotSquare;
 extern const char* gIconAnnotCircle;
 extern const char* gIconAnnotPolygon;
 extern const char* gIconAnnotPolyLine;
+extern const char* gIconMeasure;
+extern const char* gIconMeasureScale;
 extern const char* gIconAnnotInk;
 extern const char* gIconAnnotRedact;
 extern const char* gIconApplyRedactions;

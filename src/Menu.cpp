@@ -394,6 +394,19 @@ static void AppendTextSnippetsToMenu(HMENU m) {
     AppendMenuW(m, MF_POPUP | MF_ENABLED, (UINT_PTR)sub, ToWStrTemp(Tr("Insert Te&xt")).s);
 }
 
+// Stamps: one is an item of its own, several get a submenu
+static void AppendStampsToMenu(HMENU m) {
+    Vec<CustomCommand*> cmds;
+    GetCommandsWithOrigId(cmds, CmdInsertStamp);
+    if (len(cmds) < 2) {
+        AppendCommandsToMenu(m, cmds, true);
+        return;
+    }
+    HMENU sub = CreatePopupMenu();
+    AppendCommandsToMenu(sub, cmds, true);
+    AppendMenuW(m, MF_POPUP | MF_ENABLED, (UINT_PTR)sub, ToWStrTemp(Tr("Insert Stam&p")).s);
+}
+
 static void AppendExternalViewersToMenu(HMENU menuFile, Str filePath) {
     if (!CanAccessDisk() || (filePath && !file::Exists(filePath))) {
         return;
@@ -585,6 +598,7 @@ HMENU BuildMenuFromDef(MenuDef* menuDef, HMENU menu, BuildMenuCtx* ctx) {
         }
         if (ctx) {
             removeMenu |= !ctx->isCursorOnPage && (subMenuDef == menuDefCreateAnnotUnderCursor);
+            removeMenu |= (!ctx->isPdf || !ctx->supportsAnnots) && (subMenuDef == menuDefMeasure);
             // these annotations need text to mark up, except Highlight, which can
             // fill a drawn rectangle
             bool canMarkUp = ctx->hasTextSelection || ctx->hasDrawnRectSelection;
@@ -613,6 +627,12 @@ HMENU BuildMenuFromDef(MenuDef* menuDef, HMENU menu, BuildMenuCtx* ctx) {
         removeMenu |= ((subMenuDef == menuDefDebug) && !ShowDebugMenu());
         // without Annotations.SignatureImage it would just be Insert Image
         removeMenu |= !isSubMenu && cmdId == CmdSignWithImage && len(gSettings->annotations.signatureImage) == 0;
+
+        // saved stamps go right before Add Stamp...
+        bool stampsHere = !isSubMenu && cmdId == CmdAddStamp && (!ctx || ctx->supportsAnnots);
+        if (stampsHere) {
+            AppendStampsToMenu(menu);
+        }
         if (removeMenu) {
             continue;
         }

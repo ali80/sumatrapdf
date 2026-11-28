@@ -129,6 +129,8 @@ enum {
     kColTabBg,
     // the inactive tab; its hovered shade is derived from it
     kColTabInactiveBg,
+    // the bar under the selected tab
+    kColTabAccent,
     kColTabCount,
 };
 extern Color gColsTab[kColTabCount];
