@@ -379,6 +379,7 @@ static const FieldInfo gAnnotationsFields[] = {
     {offsetof(Annotations, freeTextBorderWidth), SettingType::Int, 1},
     {offsetof(Annotations, freeTextAlignment), SettingType::String, (intptr_t)"left", false,
      gEnumAnnotationsFreeTextAlignment, nullptr},
+    {offsetof(Annotations, freeTextRtlFont), SettingType::String, (intptr_t)"Vazirmatn"},
     {offsetof(Annotations, presetColors), SettingType::String,
      (intptr_t)"#ffff00 #8bf05d #99defa #f199d2 #e24745 #ff0000 #0000ff #000000"},
     {offsetof(Annotations, textIconColor), SettingType::Color, (intptr_t)""},
@@ -402,12 +403,12 @@ static const FieldInfo gAnnotationsFields[] = {
 };
 static const StructInfo gAnnotationsInfo = {
     sizeof(Annotations),
-    27,
+    28,
     gAnnotationsFields,
     "HighlightColor\0UnderlineColor\0SquigglyColor\0StrikeOutColor\0FreeTextColor\0FreeTextBackgroundColor\0FreeTextOpa"
-    "city\0FreeTextSize\0FreeTextBorderWidth\0FreeTextAlignment\0PresetColors\0TextIconColor\0LineColor\0PolyLineColor"
-    "\0SquareColor\0CircleColor\0PolygonColor\0InkColor\0InkColors\0InkBorderWidth\0StampColor\0CaretColor\0FileAttachm"
-    "entColor\0TextIconType\0DefaultAuthor\0SignatureImage\0PopupFontSize",
+    "city\0FreeTextSize\0FreeTextBorderWidth\0FreeTextAlignment\0FreeTextRtlFont\0PresetColors\0TextIconColor\0LineColo"
+    "r\0PolyLineColor\0SquareColor\0CircleColor\0PolygonColor\0InkColor\0InkColors\0InkBorderWidth\0StampColor\0CaretCo"
+    "lor\0FileAttachmentColor\0TextIconType\0DefaultAuthor\0SignatureImage\0PopupFontSize",
     "color of newly created highlight annotations. Use an #aarrggbb value to set default opacity (00 = transparent, FF "
     "= opaque); #rrggbb is fully opaque\0color of newly created underline annotations. #aarrggbb sets default opacity "
     "the same way as HighlightColor\0color of newly created squiggly underline annotations. #aarrggbb sets default "
@@ -417,10 +418,12 @@ static const StructInfo gAnnotationsInfo = {
     "(invisible), 50 - half transparent, 100 - fully opaque\0font size of free text annotations, in points\0border "
     "width of free text annotations, in points\0how text is aligned in newly created free text annotations (Text "
     "Alignment in the compact property row): left, center or right. Right-to-left scripts (Arabic, Hebrew, Persian) "
-    "want right\0colors offered by the drop-down on the annotation toolbar's buttons, separated by space. Picking one "
-    "sets the color of new annotations of that type. The color a button currently makes annotations in is added when "
-    "it is missing\0color of newly created text (sticky note) annotations\0color of newly created line annotations. If "
-    "not set, the PDF engine's default (red) is used\0color of newly created polyline annotations. If not set, the PDF "
+    "want right\0font of free text in a right-to-left script (Persian, Arabic, Hebrew) that has no font chosen. "
+    "Vazirmatn is built in; any installed font works. If empty, MuPDF picks a font with the script's glyphs\0colors "
+    "offered by the drop-down on the annotation toolbar's buttons, separated by space. Picking one sets the color of "
+    "new annotations of that type. The color a button currently makes annotations in is added when it is "
+    "missing\0color of newly created text (sticky note) annotations\0color of newly created line annotations. If not "
+    "set, the PDF engine's default (red) is used\0color of newly created polyline annotations. If not set, the PDF "
     "engine's default (red) is used\0color of newly created square annotations. If not set, the PDF engine's default "
     "(red) is used\0color of newly created circle annotations. If not set, the PDF engine's default (red) is "
     "used\0color of newly created polygon annotations. If not set, the PDF engine's default (red) is used\0color of "
@@ -436,6 +439,126 @@ static const StructInfo gAnnotationsInfo = {
     ".png of your signature) that Sign With Image stamps on the page. If not set, or the file is missing, Sign With "
     "Image asks for an image\0font size of the card that shows an annotation's text when it is clicked, in pixels; 0 "
     "uses UIFontSize. Not scaled by the display scaling",
+    false};
+
+static const char* gEnumPageMarksWatermarkType[] = {"text", "image", nullptr};
+static const char* gEnumPageMarksWatermarkPosition[] = {
+    "top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right", nullptr};
+static const char* gEnumPageMarksWatermarkLayer[] = {"over", "behind", nullptr};
+static const char* gEnumPageMarksPageNumberPosition[] = {
+    "top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right", nullptr};
+static const char* gEnumPageMarksBatesPosition[] = {"top-left", "top",         "top-right", "left",         "center",
+                                                    "right",    "bottom-left", "bottom",    "bottom-right", nullptr};
+static const FieldInfo gPageMarksFields[] = {
+    {offsetof(PageMarks, watermarkType), SettingType::String, (intptr_t)"text", false, gEnumPageMarksWatermarkType,
+     nullptr},
+    {offsetof(PageMarks, watermarkText), SettingType::String, (intptr_t)"CONFIDENTIAL"},
+    {offsetof(PageMarks, watermarkImage), SettingType::String, (intptr_t)""},
+    {offsetof(PageMarks, watermarkFontName), SettingType::String, (intptr_t)"Helvetica"},
+    {offsetof(PageMarks, watermarkFontSize), SettingType::Float, (intptr_t)"72"},
+    {offsetof(PageMarks, watermarkColor), SettingType::Color, (intptr_t)"#ff0000"},
+    {offsetof(PageMarks, watermarkOpacity), SettingType::Int, 30},
+    {offsetof(PageMarks, watermarkRotation), SettingType::Float, (intptr_t)"45"},
+    {offsetof(PageMarks, watermarkImageScale), SettingType::Int, 50},
+    {offsetof(PageMarks, watermarkPosition), SettingType::String, (intptr_t)"center", false,
+     gEnumPageMarksWatermarkPosition, nullptr},
+    {offsetof(PageMarks, watermarkLayer), SettingType::String, (intptr_t)"over", false, gEnumPageMarksWatermarkLayer,
+     nullptr},
+    {offsetof(PageMarks, headerLeft), SettingType::String, (intptr_t)""},
+    {offsetof(PageMarks, headerCenter), SettingType::String, (intptr_t)""},
+    {offsetof(PageMarks, headerRight), SettingType::String, (intptr_t)""},
+    {offsetof(PageMarks, footerLeft), SettingType::String, (intptr_t)""},
+    {offsetof(PageMarks, footerCenter), SettingType::String, (intptr_t)""},
+    {offsetof(PageMarks, footerRight), SettingType::String, (intptr_t)""},
+    {offsetof(PageMarks, pageNumberFormat), SettingType::String, (intptr_t)"Page {page} of {pages}"},
+    {offsetof(PageMarks, pageNumberStart), SettingType::Int, 1},
+    {offsetof(PageMarks, pageNumberPosition), SettingType::String, (intptr_t)"bottom", false,
+     gEnumPageMarksPageNumberPosition, nullptr},
+    {offsetof(PageMarks, batesPrefix), SettingType::String, (intptr_t)""},
+    {offsetof(PageMarks, batesSuffix), SettingType::String, (intptr_t)""},
+    {offsetof(PageMarks, batesStart), SettingType::Int, 1},
+    {offsetof(PageMarks, batesDigits), SettingType::Int, 6},
+    {offsetof(PageMarks, batesPosition), SettingType::String, (intptr_t)"bottom-right", false,
+     gEnumPageMarksBatesPosition, nullptr},
+    {offsetof(PageMarks, fontName), SettingType::String, (intptr_t)"Helvetica"},
+    {offsetof(PageMarks, fontSize), SettingType::Float, (intptr_t)"10"},
+    {offsetof(PageMarks, textColor), SettingType::Color, (intptr_t)"#000000"},
+    {offsetof(PageMarks, margin), SettingType::Float, (intptr_t)"36"},
+};
+static const StructInfo gPageMarksInfo = {
+    sizeof(PageMarks),
+    29,
+    gPageMarksFields,
+    "WatermarkType\0WatermarkText\0WatermarkImage\0WatermarkFontName\0WatermarkFontSize\0WatermarkColor\0WatermarkOpaci"
+    "ty\0WatermarkRotation\0WatermarkImageScale\0WatermarkPosition\0WatermarkLayer\0HeaderLeft\0HeaderCenter\0HeaderRig"
+    "ht\0FooterLeft\0FooterCenter\0FooterRight\0PageNumberFormat\0PageNumberStart\0PageNumberPosition\0BatesPrefix\0Bat"
+    "esSuffix\0BatesStart\0BatesDigits\0BatesPosition\0FontName\0FontSize\0TextColor\0Margin",
+    "watermark is text or an image\0text of a text watermark\0path of the image of an image watermark\0font of a text "
+    "watermark\0font size of a text watermark, in points\0color of a text watermark\0opacity of the watermark, in "
+    "percent\0rotation of the watermark, in degrees counter-clockwise\0width of an image watermark, in percent of the "
+    "page width\0where the watermark goes on the page\0watermark goes over or behind the page content\0left part of "
+    "the header; may use {page}, {pages}, {date}, {file}, {bates}\0center part of the header\0right part of the "
+    "header\0left part of the footer\0center part of the footer\0right part of the footer\0text of a page number\0page "
+    "number of the first numbered page\0where the page number goes\0text before a Bates number\0text after a Bates "
+    "number\0Bates number of the next numbered page; advances as documents are numbered\0digits of a Bates number, "
+    "padded with zeros\0where the Bates number goes\0font of headers, footers, page and Bates numbers\0font size of "
+    "headers, footers, page and Bates numbers, in points\0color of headers, footers, page and Bates numbers\0distance "
+    "of page marks from the page edges, in points (72 per inch)",
+    false};
+
+static const char* gEnumMeasureScaleDocUnit[] = {"mm", "cm", "m", "in", "ft", nullptr};
+static const char* gEnumMeasureScaleRealUnit[] = {"mm", "cm", "m", "in", "ft", nullptr};
+static const FieldInfo gMeasureFields[] = {
+    {offsetof(Measure, scaleDocLength), SettingType::Float, (intptr_t)"1"},
+    {offsetof(Measure, scaleDocUnit), SettingType::String, (intptr_t)"cm", false, gEnumMeasureScaleDocUnit, nullptr},
+    {offsetof(Measure, scaleRealLength), SettingType::Float, (intptr_t)"1"},
+    {offsetof(Measure, scaleRealUnit), SettingType::String, (intptr_t)"cm", false, gEnumMeasureScaleRealUnit, nullptr},
+    {offsetof(Measure, precision), SettingType::Int, 2},
+};
+static const StructInfo gMeasureInfo = {
+    sizeof(Measure),
+    5,
+    gMeasureFields,
+    "ScaleDocLength\0ScaleDocUnit\0ScaleRealLength\0ScaleRealUnit\0Precision",
+    "length on the page of the drawing scale, in ScaleDocUnit\0unit of ScaleDocLength\0real length that ScaleDocLength "
+    "on the page stands for\0unit of ScaleRealLength and of measurements\0digits after the decimal point of "
+    "measurements",
+    false};
+
+static const char* gEnumBatchProcessAction[] = {"stamp", "watermark", "header-footer", "page-numbers",
+                                                "bates", "compress",  "ocr",           nullptr};
+static const char* gEnumBatchProcessStampPosition[] = {"top-left", "top",         "top-right", "left",         "center",
+                                                       "right",    "bottom-left", "bottom",    "bottom-right", nullptr};
+static const char* gEnumBatchProcessStampPages[] = {"first", "last", "all", nullptr};
+static const FieldInfo gBatchProcessFields[] = {
+    {offsetof(BatchProcess, action), SettingType::String, (intptr_t)"compress", false, gEnumBatchProcessAction,
+     nullptr},
+    {offsetof(BatchProcess, stamp), SettingType::String, (intptr_t)""},
+    {offsetof(BatchProcess, stampPosition), SettingType::String, (intptr_t)"bottom-right", false,
+     gEnumBatchProcessStampPosition, nullptr},
+    {offsetof(BatchProcess, stampPages), SettingType::String, (intptr_t)"first", false, gEnumBatchProcessStampPages,
+     nullptr},
+    {offsetof(BatchProcess, stampLocked), SettingType::Bool, false},
+    {offsetof(BatchProcess, compressImages), SettingType::Bool, true},
+    {offsetof(BatchProcess, imageDpi), SettingType::Int, 150},
+    {offsetof(BatchProcess, jpegQuality), SettingType::Int, 75},
+    {offsetof(BatchProcess, ocrLanguage), SettingType::String, (intptr_t)"eng"},
+    {offsetof(BatchProcess, useOutputDir), SettingType::Bool, false},
+    {offsetof(BatchProcess, outputDir), SettingType::String, (intptr_t)""},
+    {offsetof(BatchProcess, outputSuffix), SettingType::String, (intptr_t)"_processed"},
+};
+static const StructInfo gBatchProcessInfo = {
+    sizeof(BatchProcess),
+    12,
+    gBatchProcessFields,
+    "Action\0Stamp\0StampPosition\0StampPages\0StampLocked\0CompressImages\0ImageDpi\0JpegQuality\0OcrLanguage\0UseOutp"
+    "utDir\0OutputDir\0OutputSuffix",
+    "what Batch Process does to each file\0name of the Stamps entry the stamp action places\0where the stamp goes on "
+    "the page\0pages that get the stamp\0if true, placed stamps can't be moved, edited or deleted\0if true, compress "
+    "also downsamples and re-encodes images\0resolution compressed images are downsampled to\0JPEG quality (10 to 100) "
+    "of re-encoded images\0Tesseract languages of OCR, joined with +, e.g. fas+eng. Needs <lang>.traineddata in the "
+    "tessdata folder next to the settings file\0if true, results go to OutputDir, else next to each file with "
+    "OutputSuffix\0folder results are written to\0added to a file's name for its result, e.g. a_processed.pdf",
     false};
 
 static const FieldInfo gExternalViewerFields[] = {
@@ -572,6 +695,25 @@ static const StructInfo gTextSnippetInfo = {sizeof(TextSnippet),
                                             "name shown in the context menu and the command palette\0text of the free "
                                             "text annotation it inserts; \\n starts a new line\0keyboard shortcut",
                                             false};
+
+static const FieldInfo gStampFields[] = {
+    {offsetof(Stamp, name), SettingType::String, 0},  {offsetof(Stamp, image), SettingType::String, 0},
+    {offsetof(Stamp, width), SettingType::Int, 0},    {offsetof(Stamp, key), SettingType::String, 0},
+    {offsetof(Stamp, text), SettingType::String, 0},  {offsetof(Stamp, color), SettingType::Color, (intptr_t)""},
+    {offsetof(Stamp, textSize), SettingType::Int, 0}, {offsetof(Stamp, locked), SettingType::Bool, false},
+};
+static const StructInfo gStampInfo = {
+    sizeof(Stamp),
+    8,
+    gStampFields,
+    "Name\0Image\0Width\0Key\0Text\0Color\0TextSize\0Locked",
+    "name shown in the context menu and the command palette\0path of the image (e.g. a transparent .png of a company "
+    "stamp)\0width on the page, in points (72 per inch); 0 uses the image's own size\0keyboard shortcut\0text of a "
+    "text stamp, used when Image is not set. ${date}, ${time}, ${user} and ${date-fa} (Persian calendar and digits, "
+    "year first) are filled in when it's placed; \\n starts a new line. Right-to-left text (e.g. Persian) is laid out "
+    "right to left in Annotations.FreeTextRtlFont\0color of a text stamp's text and border; dark red if not set\0font "
+    "size of a text stamp, in points; 0 means 14\0if true, a placed stamp can't be moved, resized, edited or deleted",
+    false};
 
 static const FieldInfo gShortcutFields[] = {
     {offsetof(Shortcut, cmd), SettingType::String, (intptr_t)""},
@@ -958,7 +1100,7 @@ static const char* gEnumSettingsTranslateEngine[] = {
     "", "Google", "DeepL", "Grok Build", "Claude Code", "OpenAI Codex", "Antigravity", nullptr};
 static const FieldInfo gSettingsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-1.html"},
     {(size_t)-1, SettingType::Comment, 0},
     {offsetof(Settings, defaultDisplayMode), SettingType::String, (intptr_t)"automatic", false,
      gEnumSettingsDefaultDisplayMode, nullptr},
@@ -1108,6 +1250,12 @@ static const FieldInfo gSettingsFields[] = {
     {(size_t)-1, SettingType::Comment, 0},
     {offsetof(Settings, annotations), SettingType::Struct, (intptr_t)&gAnnotationsInfo},
     {(size_t)-1, SettingType::Comment, 0},
+    {offsetof(Settings, pageMarks), SettingType::Struct, (intptr_t)&gPageMarksInfo},
+    {(size_t)-1, SettingType::Comment, 0},
+    {offsetof(Settings, measure), SettingType::Struct, (intptr_t)&gMeasureInfo},
+    {(size_t)-1, SettingType::Comment, 0},
+    {offsetof(Settings, batchProcess), SettingType::Struct, (intptr_t)&gBatchProcessInfo},
+    {(size_t)-1, SettingType::Comment, 0},
     {offsetof(Settings, externalViewers), SettingType::Array, (intptr_t)&gExternalViewerInfo},
     {(size_t)-1, SettingType::Comment, 0},
     {offsetof(Settings, forwardSearch), SettingType::Struct, (intptr_t)&gForwardSearchInfo},
@@ -1119,6 +1267,8 @@ static const FieldInfo gSettingsFields[] = {
     {offsetof(Settings, selectionHandlers), SettingType::Array, (intptr_t)&gSelectionHandlerInfo},
     {(size_t)-1, SettingType::Comment, 0},
     {offsetof(Settings, textSnippets), SettingType::Array, (intptr_t)&gTextSnippetInfo},
+    {(size_t)-1, SettingType::Comment, 0},
+    {offsetof(Settings, stamps), SettingType::Array, (intptr_t)&gStampInfo},
     {(size_t)-1, SettingType::Comment, 0},
     {offsetof(Settings, shortcuts), SettingType::Array, (intptr_t)&gShortcutInfo},
     {(size_t)-1, SettingType::Comment, 0},
@@ -1151,7 +1301,7 @@ static const FieldInfo gSettingsFields[] = {
 };
 const StructInfo gSettingsInfo = {
     sizeof(Settings),
-    181,
+    189,
     gSettingsFields,
     "\0\0DefaultDisplayMode\0DefaultZoom\0DisableJavaScript\0AllowExternalImages\0EnableTeXEnhancements\0EscToExit\0Ful"
     "lPathInTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0NoCaj2pdfConverterDownload\0Home"
@@ -1172,10 +1322,11 @@ const StructInfo gSettingsInfo = {
     "sColors\0UseTabs\0ShowCaption\0SelectionToolbar\0SelectionToolbarLayout\0TabsMru\0CtrlTabSimple\0ZoomLevels\0ZoomI"
     "ncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0ImageUI\0\0ChmUI\0\0MarkdownUI\0\0HtmlUI\0\0ClaudeCode\0\0Gro"
     "kBuild\0\0CodexBuild\0\0AntiGravity\0\0AIChat\0\0AIChatSidebarDx\0\0TranslateToLang\0TranslateFromLang\0TranslateE"
-    "ngine\0\0Annotations\0\0ExternalViewers\0\0ForwardSearch\0\0PrinterDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0"
-    "TextSnippets\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0CustomScreenDPI\0\0\0DefaultPasswords\0UiLanguage\0VersionToSk"
-    "ip\0WindowState\0WindowPos\0SearchUIWindowPos\0AnnotationsWindowShowNote\0HelpWindowPos\0FileStates\0SessionData\0"
-    "ReopenOnce\0TimeOfLastUpdateCheck\0OpenCountWeek\0PropWinPos\0CheckForUpdates\0OnlineApiKey\0OnlineServer\0\0",
+    "ngine\0\0Annotations\0\0PageMarks\0\0Measure\0\0BatchProcess\0\0ExternalViewers\0\0ForwardSearch\0\0PrinterDefault"
+    "s\0\0Fullscreen\0\0SelectionHandlers\0\0TextSnippets\0\0Stamps\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0CustomScreen"
+    "DPI\0\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0AnnotationsWindow"
+    "ShowNote\0HelpWindowPos\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck\0OpenCountWeek\0PropWinPos\0Ch"
+    "eckForUpdates\0OnlineApiKey\0OnlineServer\0\0",
     "\0\0default layout of pages. page aspect (3.7+): first open of a PDF, XPS, DjVu or PostScript file uses page 1 — "
     "taller than wide is continuous + fit width, wider than tall is single page + fit page; a remembered FileState "
     "still wins\0default zoom. valid values: fit page, fit width, fit height, fit content, fit visible or percent like "
@@ -1327,28 +1478,32 @@ const StructInfo gSettingsInfo = {
     "(internal)\0\0remembered destination language for selection translation; empty uses OS UI language\0remembered "
     "source language for selection translation; empty means Auto\0remembered engine for Translate Selection: Google, "
     "DeepL, Grok Build, Claude Code, OpenAI Codex or Antigravity\0\0default values for annotations in PDF "
-    "documents\0\0list of additional external viewers for various file types. See [docs for more "
+    "documents\0\0last used values of Add Watermark, Add Header and Footer, Add Page Numbers and Add Bates "
+    "Numbering\0\0last used drawing scale of Measure Distance, Measure Perimeter and Measure Area. A PDF page with its "
+    "own scale (/VP /Measure) uses that instead\0\0last used values of Batch Process\0\0list of additional external "
+    "viewers for various file types. See [docs for more "
     "information](https://www.sumatrapdfreader.org/docs/Customize-external-viewers)\0\0customization options for how "
     "forward search results are shown (used from LaTeX editors)\0\0these override the default settings in the Print "
     "dialog\0\0options for fullscreen mode\0\0list of handlers for selected text, shown in context menu when text "
     "selection is active. See [docs for more "
     "information](https://www.sumatrapdfreader.org/docs/Customize-search-translation-services)\0\0predefined text "
-    "inserted as a free text annotation from the context menu or the command palette\0\0custom keyboard "
-    "shortcuts\0\0color themes\0\0saved groups of tabs\0\0actual resolution of the main screen in DPI, used to show "
-    "documents at their physical size; if 0 or negative, the resolution reported by Windows is used\0\0You're not "
-    "expected to change those manually\0a whitespace separated list of passwords to try when opening a password "
-    "protected document (passwords containing spaces must be quoted)\0[ISO code](langs.html) of the current UI "
-    "language\0SumatraPDF won't offer to update to this version again\0default state of the window. 1 is normal, 2 is "
-    "maximized, 3 is fullscreen, 4 is minimized\0default position (x, y) and size (width, height) of the "
-    "window\0position/size of the floating find window (see SearchUIFloating)\0if true, the Annotations window shows "
-    "the selected annotation's note under the list\0position/size of the in-app Help: Manual window\0history of opened "
-    "files, most recently used first. A closed file stays here until it drops off the list or the history is "
-    "cleared\0windows and tabs still open when SumatraPDF was last closed; reopened at startup if RestoreSession is "
-    "true\0data required for reloading documents after an auto-update\0data required to determine when SumatraPDF last "
-    "checked for updates\0value required to determine recency for the OpenCount value in FileStates\0position of the "
-    "document properties window\0if true, check once a day whether an update is available\0API key for Sumatra Online. "
-    "Set from File / Link Sumatra Online. Do not share the settings file.\0an empty value means the public Sumatra "
-    "Online site. The dialog does not edit it.\0\0Settings below are not recognized by the current version",
+    "inserted as a free text annotation from the context menu or the command palette\0\0custom image stamps (e.g. "
+    "company stamps) placed from the context menu or the command palette\0\0custom keyboard shortcuts\0\0color "
+    "themes\0\0saved groups of tabs\0\0actual resolution of the main screen in DPI, used to show documents at their "
+    "physical size; if 0 or negative, the resolution reported by Windows is used\0\0You're not expected to change "
+    "those manually\0a whitespace separated list of passwords to try when opening a password protected document "
+    "(passwords containing spaces must be quoted)\0[ISO code](langs.html) of the current UI language\0SumatraPDF won't "
+    "offer to update to this version again\0default state of the window. 1 is normal, 2 is maximized, 3 is fullscreen, "
+    "4 is minimized\0default position (x, y) and size (width, height) of the window\0position/size of the floating "
+    "find window (see SearchUIFloating)\0if true, the Annotations window shows the selected annotation's note under "
+    "the list\0position/size of the in-app Help: Manual window\0history of opened files, most recently used first. A "
+    "closed file stays here until it drops off the list or the history is cleared\0windows and tabs still open when "
+    "SumatraPDF was last closed; reopened at startup if RestoreSession is true\0data required for reloading documents "
+    "after an auto-update\0data required to determine when SumatraPDF last checked for updates\0value required to "
+    "determine recency for the OpenCount value in FileStates\0position of the document properties window\0if true, "
+    "check once a day whether an update is available\0API key for Sumatra Online. Set from File / Link Sumatra Online. "
+    "Do not share the settings file.\0an empty value means the public Sumatra Online site. The dialog does not edit "
+    "it.\0\0Settings below are not recognized by the current version",
     false};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)""},

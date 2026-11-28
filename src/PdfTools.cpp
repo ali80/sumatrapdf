@@ -1943,3 +1943,650 @@ void ShowSaveSelectionAsImageDialog(MainWindow* win) {
         delete dlg;
     }
 }
+
+// --- Page structure edits: rotate, crop, insert pages (unsaved until Save), split ---
+
+// each undo step keeps a copy of the document; this many at most
+constexpr int kMaxPageEditUndo = 16;
+constexpr int kMaxBlankPages = 1000;
+
+// tab's undo steps belong to its engine only while it is the last page edit's
+static bool PageEditUndoLive(WindowTab* tab) {
+    EngineBase* engine = tab ? tab->GetEngine() : nullptr;
+    return engine && engine == tab->pageEditEngine && EngineMupdfPagesEdited(engine);
+}
+
+static void ClearPageEditUndo(WindowTab* tab) {
+    for (Str& s : tab->pageEditUndo) {
+        str::Free(s);
+    }
+    VecReset(tab->pageEditUndo);
+    tab->pageEditEngine = nullptr;
+}
+
+bool CanUndoPageEdit(WindowTab* tab) {
+    return PageEditUndoLive(tab) && len(tab->pageEditUndo) > 0;
+}
+
+static void ShowEditedEngine(MainWindow* win, WindowTab* tab, EngineBase* edited, int pageNo) {
+    tab->pageEditEngine = edited;
+    ReloadDocumentWithEngine(win, edited);
+    if (pageNo > 0 && win->ctrl && win->CurrentTab() == tab && pageNo <= win->ctrl->PageCount()) {
+        win->ctrl->GoToPage(pageNo, false);
+    }
+}
+
+// a PDF document in the current tab that page edits can be applied to
+static EngineBase* PageEditEngine(MainWindow* win) {
+    WindowTab* tab = win && win->IsDocLoaded() ? win->CurrentTab() : nullptr;
+    if (!tab || len(tab->filePath) == 0 || !IsPdfDoc(tab)) {
+        return nullptr;
+    }
+    EngineBase* engine = tab->GetEngine();
+    return EngineSupportsAnnotations(engine) ? engine : nullptr;
+}
+
+// Applies edit to the current tab's PDF and shows the result, unsaved, at
+// pageNo (0: where it was). Undo turns it back.
+static bool ApplyPdfPageEdit(MainWindow* win, const PdfPageEdit& edit, int pageNo) {
+    EngineBase* engine = PageEditEngine(win);
+    if (!engine) {
+        return false;
+    }
+    WindowTab* tab = win->CurrentTab();
+    // what undo goes back to: the document as it is, or the file when they match
+    Str before;
+    if (EngineHasUnsavedAnnotations(engine)) {
+        before = EngineMupdfSnapshot(engine);
+        if (len(before) == 0) {
+            MessageBoxWarning(win->hwndFrame, Tr("Failed to edit the pages"), Tr("Edit Pages"));
+            return false;
+        }
+    }
+    TempStr err;
+    EngineBase* edited = EngineMupdfEditPages(engine, edit, &err);
+    if (!edited) {
+        str::Free(before);
+        TempStr msg = fmt("%s: %s", Tr("Failed to edit the pages"), err);
+        MessageBoxWarning(win->hwndFrame, msg, Tr("Edit Pages"));
+        return false;
+    }
+    if (!PageEditUndoLive(tab)) {
+        ClearPageEditUndo(tab);
+    }
+    if (len(tab->pageEditUndo) >= kMaxPageEditUndo) {
+        str::Free(VecPopAt(tab->pageEditUndo, 0));
+    }
+    VecAppend(tab->pageEditUndo, before);
+    ShowEditedEngine(win, tab, edited, pageNo);
+    return true;
+}
+
+// Undo past the start of the edited document's own history: the document
+// before the last page edit
+bool UndoPageEditInTab(WindowTab* tab) {
+    if (!CanUndoPageEdit(tab)) {
+        return false;
+    }
+    MainWindow* win = tab->win;
+    if (!win || win->CurrentTab() != tab) {
+        return false;
+    }
+    int pageNo = win->ctrl ? win->ctrl->CurrentPageNo() : 0;
+    Str before = VecPop(tab->pageEditUndo);
+    if (len(before) == 0) {
+        // the file on disk: nothing is older
+        ClearPageEditUndo(tab);
+        ReloadDocument(win, false);
+        return true;
+    }
+    EngineBase* engine = EngineMupdfNewEdited(tab->GetEngine(), before);
+    str::Free(before);
+    if (!engine) {
+        return false;
+    }
+    ShowEditedEngine(win, tab, engine, pageNo);
+    return true;
+}
+
+void RotateCurrentPdfPage(MainWindow* win, int degrees) {
+    if (!PageEditEngine(win)) {
+        return;
+    }
+    PdfPageEdit edit;
+    edit.kind = PdfPageEditKind::Rotate;
+    edit.degrees = degrees;
+    VecAppend(edit.pages, win->ctrl->CurrentPageNo());
+    ApplyPdfPageEdit(win, edit, 0);
+}
+
+void InsertBlankPdfPage(MainWindow* win) {
+    if (!PageEditEngine(win)) {
+        return;
+    }
+    int pageNo = win->ctrl->CurrentPageNo();
+    PdfPageEdit edit;
+    edit.kind = PdfPageEditKind::InsertBlank;
+    edit.at = pageNo;
+    edit.count = 1;
+    edit.sizeLikePageNo = pageNo;
+    ApplyPdfPageEdit(win, edit, pageNo + 1);
+}
+
+static DropDown* NewChoiceDropDown(HWND parent, PlatformFont* font, const Str* items, int n) {
+    auto* dd = new DropDown();
+    DropDown::CreateArgs args;
+    args.parent = parent;
+    args.font = font;
+    args.isRtl = IsUIRtl();
+    dd->Create(args);
+    StrVec v;
+    for (int i = 0; i < n; i++) {
+        v.Append(items[i]);
+    }
+    dd->SetItems(v);
+    CbSetCurrentSelection(dd, 0);
+    dd->SetColors(ThemeWindowTextColor(), ThemeWindowControlBackgroundColor());
+    return dd;
+}
+
+// the dialog's document is still the one in front: the edit applies to that
+static bool IsDialogDocCurrent(MainWindow* win, Str srcPath) {
+    WindowTab* tab = win ? win->CurrentTab() : nullptr;
+    if (tab && str::Eq(tab->filePath, srcPath) && PageEditEngine(win)) {
+        return true;
+    }
+    MessageBoxWarning(win ? win->hwndFrame : nullptr, Tr("The document is no longer open"), Tr("Edit Pages"));
+    return false;
+}
+
+// --- Rotate Pages dialog ---
+
+struct PdfRotatePagesDialog : PdfPagesDialog {
+    DropDown* dropAngle = nullptr;
+
+    bool Create(MainWindow* win, WindowTab* tab);
+    void DoIt(VirtMouseEvent* ev = nullptr) override;
+};
+
+// degrees clockwise of each choice in the Rotate drop-down
+static const int kRotateDegrees[] = {90, 270, 180};
+
+void PdfRotatePagesDialog::DoIt(VirtMouseEvent*) {
+    Vec<int> pages;
+    if (!PageRangeOk(pagesEdit->GetTextTemp(), pageCount, true, pages)) {
+        return;
+    }
+    int idx = std::clamp(CbGetCurrentSelection(dropAngle), 0, dimofi(kRotateDegrees) - 1);
+    MainWindow* w = win;
+    if (!IsDialogDocCurrent(w, srcPath)) {
+        return;
+    }
+    PdfPageEdit edit;
+    edit.kind = PdfPageEditKind::Rotate;
+    edit.pages = pages;
+    edit.degrees = kRotateDegrees[idx];
+    Close();
+    ApplyPdfPageEdit(w, edit, 0);
+}
+
+bool PdfRotatePagesDialog::Create(MainWindow* w, WindowTab* tab) {
+    isExtract = true; // any pages, all of them too
+    if (!CreateToolDialog(w, tab, Tr("Rotate Pages"))) {
+        return false;
+    }
+    pageCount = w->ctrl->PageCount();
+    AddPagesLine(fmt("%d", w->ctrl->CurrentPageNo()));
+    AddLine(Tr("Rotate"));
+    Str angles[] = {Tr("90° clockwise"), Tr("90° counterclockwise"), Tr("180°")};
+    dropAngle = NewChoiceDropDown(hwnd, fontText, angles, dimofi(angles));
+    lastLine->AddChild(dropAngle);
+    AddFooter(Tr("Rotate"), PageRangeHint());
+    FinishDialog(pagesEdit);
+    pagesEdit->onTextChanged = MkMethod0<PdfPagesDialog, &PdfPagesDialog::UpdatePages>(this);
+    UpdatePages();
+    return true;
+}
+
+void ShowPdfRotatePagesDialog(MainWindow* win) {
+    if (!PageEditEngine(win)) {
+        return;
+    }
+    auto* dlg = new PdfRotatePagesDialog();
+    if (!dlg->Create(win, win->CurrentTab())) {
+        delete dlg;
+    }
+}
+
+// --- Crop Pages dialog ---
+
+// "10": every side; "10, 20": left and right, top and bottom; "10, 20, 30, 40":
+// left, top, right, bottom. In points, none negative
+static bool ParseCropMargins(Str s, float* m) {
+    TempStr t = str::ReplaceTemp(s, StrL(","), StrL(" "));
+    StrVec parts;
+    Split(&parts, t, StrL(" "), true);
+    float v[4]{};
+    int n = 0;
+    for (Str part : parts) {
+        str::TrimWSInPlace(part, str::TrimOpt::Both);
+        if (len(part) == 0) {
+            continue;
+        }
+        if (n == 4 || str::IsNull(str::Parse(part, "%f%$", &v[n])) || v[n] < 0) {
+            return false;
+        }
+        n++;
+    }
+    if (n == 1) {
+        v[1] = v[2] = v[3] = v[0];
+    } else if (n == 2) {
+        v[2] = v[0];
+        v[3] = v[1];
+    } else if (n != 4) {
+        return false;
+    }
+    memcpy(m, v, sizeof(v));
+    return true;
+}
+
+struct PdfCropPagesDialog : PdfPagesDialog {
+    Edit* marginsEdit = nullptr;
+
+    bool Create(MainWindow* win, WindowTab* tab);
+    void UpdateCrop();
+    void Apply(PdfPageEditKind kind);
+    void DoIt(VirtMouseEvent* ev = nullptr) override;
+    void OnUncrop(VirtMouseEvent* ev);
+};
+
+void PdfCropPagesDialog::UpdateCrop() {
+    UpdatePages();
+    Vec<int> pages;
+    bool pagesOk = PageRangeOk(pagesEdit->GetTextTemp(), pageCount, true, pages);
+    float m[4];
+    bool marginsOk = ParseCropMargins(marginsEdit->GetTextTemp(), m);
+    bool any = m[0] > 0 || m[1] > 0 || m[2] > 0 || m[3] > 0;
+    SetActionEnabled(pagesOk && marginsOk && any);
+}
+
+void PdfCropPagesDialog::Apply(PdfPageEditKind kind) {
+    PdfPageEdit edit;
+    edit.kind = kind;
+    if (!PageRangeOk(pagesEdit->GetTextTemp(), pageCount, true, edit.pages)) {
+        return;
+    }
+    if (kind == PdfPageEditKind::Crop && !ParseCropMargins(marginsEdit->GetTextTemp(), edit.margins)) {
+        return;
+    }
+    MainWindow* w = win;
+    if (!IsDialogDocCurrent(w, srcPath)) {
+        return;
+    }
+    Close();
+    ApplyPdfPageEdit(w, edit, 0);
+}
+
+void PdfCropPagesDialog::DoIt(VirtMouseEvent*) {
+    Apply(PdfPageEditKind::Crop);
+}
+
+void PdfCropPagesDialog::OnUncrop(VirtMouseEvent*) {
+    Apply(PdfPageEditKind::Uncrop);
+}
+
+bool PdfCropPagesDialog::Create(MainWindow* w, WindowTab* tab) {
+    isExtract = true;
+    if (!CreateToolDialog(w, tab, Tr("Crop Pages"))) {
+        return false;
+    }
+    pageCount = w->ctrl->PageCount();
+    int pageNo = w->ctrl->CurrentPageNo();
+
+    // a rectangle drawn on a page: crop to it
+    TempStr margins = str::DupTemp(StrL("0, 0, 0, 0"));
+    bool hasSel = IsRectangularSelection(w) && tab->selectionOnPage && len(*tab->selectionOnPage) > 0;
+    if (hasSel) {
+        SelectionOnPage& sel = (*tab->selectionOnPage)[0];
+        RectF box = tab->GetEngine()->PageMediabox(sel.pageNo);
+        RectF r = sel.rect.Intersect(box);
+        if (!r.IsEmpty()) {
+            pageNo = sel.pageNo;
+            float right = box.x + box.dx - (r.x + r.dx);
+            float bottom = box.y + box.dy - (r.y + r.dy);
+            margins = fmt("%.0f, %.0f, %.0f, %.0f", r.x - box.x, r.y - box.y, right, bottom);
+        }
+    }
+
+    AddPagesLine(fmt("%d", pageNo));
+    AddLine(Tr("Margins"));
+    marginsEdit = AddLineEdit(margins);
+    lastLine->AddChild(NewLabel(Tr("pt: left, top, right, bottom"), fontMeta, colMuted));
+    AddFooter(Tr("Crop"), PageRangeHint(), Tr("Remove Crop"));
+    footerBtn->SetIsVisible(true);
+    footerBtn->onClick = MkMethod1<PdfCropPagesDialog, VirtMouseEvent*, &PdfCropPagesDialog::OnUncrop>(this);
+    FinishDialog(marginsEdit);
+    pagesEdit->onTextChanged = MkMethod0<PdfCropPagesDialog, &PdfCropPagesDialog::UpdateCrop>(this);
+    marginsEdit->onTextChanged = MkMethod0<PdfCropPagesDialog, &PdfCropPagesDialog::UpdateCrop>(this);
+    UpdateCrop();
+    return true;
+}
+
+void ShowPdfCropPagesDialog(MainWindow* win) {
+    if (!PageEditEngine(win)) {
+        return;
+    }
+    auto* dlg = new PdfCropPagesDialog();
+    if (!dlg->Create(win, win->CurrentTab())) {
+        delete dlg;
+    }
+}
+
+// --- Insert Pages dialog: blank pages, or pages of another PDF ---
+
+struct PdfInsertPagesDialog : PdfToolDialog {
+    Edit* fileEdit = nullptr;
+    Edit* pagesEdit = nullptr;
+    DropDown* dropWhere = nullptr;
+    Edit* posEdit = nullptr;
+    int pageCount = 0;
+    // pages of the PDF in fileEdit, -1 if it isn't one we can open
+    int srcPageCount = -1;
+    Str srcPageCountPath; // owned, the file srcPageCount is for
+
+    ~PdfInsertPagesDialog() override;
+    bool Create(MainWindow* win, WindowTab* tab);
+    void OnBrowseFile(VirtMouseEvent* ev);
+    void Update();
+    bool Parse(PdfPageEdit& edit);
+    void DoIt(VirtMouseEvent* ev = nullptr) override;
+};
+
+PdfInsertPagesDialog::~PdfInsertPagesDialog() {
+    str::FreePtr(&srcPageCountPath);
+}
+
+// what the dialog asks for, false if it isn't usable
+bool PdfInsertPagesDialog::Parse(PdfPageEdit& edit) {
+    TempStr pos = posEdit->GetTextTemp();
+    str::TrimWsBoth(pos);
+    int posNo = ParseInt(pos);
+    if (posNo < 1 || posNo > pageCount) {
+        return false;
+    }
+    bool before = CbGetCurrentSelection(dropWhere) == 1;
+    edit.at = before ? posNo - 1 : posNo;
+    edit.sizeLikePageNo = posNo;
+
+    TempStr path = fileEdit->GetTextTemp();
+    str::TrimWsBoth(path);
+    TempStr pages = pagesEdit->GetTextTemp();
+    if (len(path) == 0) {
+        str::TrimWsBoth(pages);
+        edit.kind = PdfPageEditKind::InsertBlank;
+        edit.count = ParseInt(pages);
+        return edit.count >= 1 && edit.count <= kMaxBlankPages;
+    }
+    if (!str::Eq(path, srcPageCountPath)) {
+        str::ReplaceWithCopy(&srcPageCountPath, path);
+        srcPageCount = file::Exists(path) ? EngineMupdfPdfPageCount(path) : -1;
+    }
+    if (srcPageCount < 1) {
+        return false;
+    }
+    edit.kind = PdfPageEditKind::InsertFile;
+    edit.srcPath = srcPageCountPath;
+    return ParseDeletePages(pages, srcPageCount, edit.srcPages);
+}
+
+void PdfInsertPagesDialog::Update() {
+    PdfPageEdit edit;
+    bool ok = Parse(edit);
+    TempStr path = fileEdit->GetTextTemp();
+    str::TrimWsBoth(path);
+    if (len(path) == 0) {
+        SetMeta(Tr("blank pages"), ok);
+    } else if (srcPageCount < 1) {
+        SetMeta(Tr("not a PDF"), false);
+    } else {
+        SetMeta(PageRangeCountTemp(pagesEdit->GetTextTemp(), srcPageCount, true), ok);
+    }
+    SetActionEnabled(ok);
+}
+
+void PdfInsertPagesDialog::OnBrowseFile(VirtMouseEvent*) {
+    WCHAR fileName[MAX_PATH + 1]{};
+    OPENFILENAME ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFile = fileName;
+    ofn.nMaxFile = dimof(fileName);
+    ofn.lpstrFilter = L"PDF documents\0*.pdf\0";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameW(&ofn)) {
+        return;
+    }
+    TempStr path = ToUtf8Temp(fileName);
+    int n = EngineMupdfPdfPageCount(path);
+    fileEdit->SetText(path);
+    if (n > 0) {
+        pagesEdit->SetText(fmt("1-%d", n));
+    }
+    Update();
+}
+
+void PdfInsertPagesDialog::DoIt(VirtMouseEvent*) {
+    PdfPageEdit edit;
+    if (!Parse(edit)) {
+        return;
+    }
+    MainWindow* w = win;
+    if (!IsDialogDocCurrent(w, srcPath)) {
+        return;
+    }
+    // edit.srcPath points at our copy, which Close() frees
+    edit.srcPath = str::DupTemp(edit.srcPath);
+    Close();
+    ApplyPdfPageEdit(w, edit, edit.at + 1);
+}
+
+bool PdfInsertPagesDialog::Create(MainWindow* w, WindowTab* tab) {
+    if (!CreateToolDialog(w, tab, Tr("Insert Pages"))) {
+        return false;
+    }
+    pageCount = w->ctrl->PageCount();
+
+    AddLine(Tr("File"));
+    fileEdit = AddLineEdit({});
+    auto* browse = NewDlgButton(hwnd, Tr("Browse..."), fontMeta, DlgButtonStyle::Ghost, false);
+    browse->onClick = MkMethod1<PdfInsertPagesDialog, VirtMouseEvent*, &PdfInsertPagesDialog::OnBrowseFile>(this);
+    lastLine->AddChild(browse);
+
+    AddLine(Tr("Pages"));
+    pagesEdit = AddLineEdit(StrL("1"));
+    AddLineMeta();
+
+    AddLine(Tr("Insert"));
+    Str where[] = {Tr("After page"), Tr("Before page")};
+    dropWhere = NewChoiceDropDown(hwnd, fontText, where, dimofi(where));
+    lastLine->AddChild(dropWhere);
+    posEdit = AddLineEdit(fmt("%d", w->ctrl->CurrentPageNo()));
+
+    AddFooter(Tr("Insert"), Tr("No file: blank pages"));
+    FinishDialog(pagesEdit);
+    auto onChange = MkMethod0<PdfInsertPagesDialog, &PdfInsertPagesDialog::Update>(this);
+    fileEdit->onTextChanged = onChange;
+    pagesEdit->onTextChanged = onChange;
+    posEdit->onTextChanged = onChange;
+    dropWhere->onSelectionChanged = onChange;
+    Update();
+    return true;
+}
+
+void ShowPdfInsertPagesDialog(MainWindow* win) {
+    if (!PageEditEngine(win) || !CanAccessDisk()) {
+        return;
+    }
+    auto* dlg = new PdfInsertPagesDialog();
+    if (!dlg->Create(win, win->CurrentTab())) {
+        delete dlg;
+    }
+}
+
+// --- Split PDF dialog ---
+
+// "5": every 5 pages; "1-3; 4-9; 10-": a file per range. pages gets every
+// file's pages, ends the index in pages where each file's end
+static bool ParseSplitSpec(Str s, int pageCount, Vec<int>& pages, Vec<int>& ends) {
+    VecReset(pages);
+    VecReset(ends);
+    TempStr t = str::DupTemp(s);
+    str::TrimWsBoth(t);
+    int every = 0;
+    if (!str::IsNull(str::Parse(t, "%d%$", &every))) {
+        if (every < 1) {
+            return false;
+        }
+        for (int p = 1; p <= pageCount; p++) {
+            VecAppend(pages, p);
+            if (p % every == 0 || p == pageCount) {
+                VecAppend(ends, len(pages));
+            }
+        }
+        return true;
+    }
+    StrVec parts;
+    Split(&parts, t, StrL(";"), true);
+    for (Str part : parts) {
+        Vec<int> partPages;
+        if (!ParseDeletePages(part, pageCount, partPages)) {
+            return false;
+        }
+        VecAppendVec(pages, partPages);
+        VecAppend(ends, len(pages));
+    }
+    return len(ends) > 0;
+}
+
+// the file for part partNo (1-based): <N> in templ replaced, a .pdf extension
+static TempStr SplitPartPathTemp(Str templ, int nParts, int partNo) {
+    TempStr t = str::DupTemp(templ);
+    if (!str::EndsWithI(t, StrL(".pdf"))) {
+        t = str::JoinTemp(t, StrL(".pdf"));
+    }
+    if (!str::Contains(t, StrL("<N>")) && nParts > 1) {
+        t = str::JoinTemp(path::GetPathNoExtTemp(t), StrL("-<N>.pdf"));
+    }
+    return str::ReplaceTemp(t, StrL("<N>"), fmt("%d", partNo));
+}
+
+struct PdfSplitDialog : PdfToolDialog {
+    Edit* splitEdit = nullptr;
+    int pageCount = 0;
+
+    bool Create(MainWindow* win, WindowTab* tab);
+    void Update();
+    void DoIt(VirtMouseEvent* ev = nullptr) override;
+};
+
+void PdfSplitDialog::Update() {
+    Vec<int> pages;
+    Vec<int> ends;
+    TempStr dest = destEdit->GetTextTemp();
+    bool ok = ParseSplitSpec(splitEdit->GetTextTemp(), pageCount, pages, ends) && len(dest) > 0;
+    if (!ok) {
+        SetMeta(Tr("not usable"), false);
+        SetActionEnabled(false);
+        return;
+    }
+    int nParts = len(ends);
+    int nExisting = 0;
+    for (int i = 1; i <= nParts; i++) {
+        TempStr path = SplitPartPathTemp(dest, nParts, i);
+        if (str::EqI(path, srcPath)) {
+            SetMeta(Tr("would overwrite this file"), false);
+            SetActionEnabled(false);
+            return;
+        }
+        nExisting += file::Exists(path) ? 1 : 0;
+    }
+    TempStr meta = nParts == 1 ? str::DupTemp(Tr("1 file")) : fmt(Tr("%d files").s, nParts);
+    if (nExisting > 0) {
+        meta = fmt("%s, %s", meta, ExistingImagesTextTemp(nExisting));
+    }
+    SetMeta(meta, true);
+    SetActionEnabled(true);
+}
+
+void PdfSplitDialog::DoIt(VirtMouseEvent*) {
+    Vec<int> pages;
+    Vec<int> ends;
+    TempStr dest = destEdit->GetTextTemp();
+    if (len(dest) == 0 || !ParseSplitSpec(splitEdit->GetTextTemp(), pageCount, pages, ends)) {
+        return;
+    }
+    MainWindow* w = win;
+    if (!IsDialogDocCurrent(w, srcPath)) {
+        return;
+    }
+    EngineBase* engine = w->CurrentTab()->GetEngine();
+    // the document as shown, unsaved changes included
+    Str bytes = EngineMupdfSnapshot(engine);
+    int nParts = len(ends);
+    int nDone = 0;
+    int start = 0;
+    for (int i = 0; i < nParts && len(bytes) > 0; i++) {
+        Vec<int> part;
+        for (int k = start; k < ends[i]; k++) {
+            VecAppend(part, pages[k]);
+        }
+        start = ends[i];
+        TempStr path = SplitPartPathTemp(dest, nParts, i + 1);
+        dir::CreateForFile(path);
+        if (!EngineMupdfWritePdfPages(engine, bytes, part, path)) {
+            break;
+        }
+        nDone++;
+    }
+    str::Free(bytes);
+    logf("PdfSplitDialog: wrote %d of %d files to '%s'\n", nDone, nParts, dest);
+    if (nDone < nParts) {
+        MessageBoxWarning(hwnd, Tr("Failed to split the PDF"), Tr("Split PDF"));
+        return;
+    }
+    TempStr dir = path::GetDirTemp(SplitPartPathTemp(dest, nParts, 1));
+    TempStr msg = fmt(Tr("Split into %d files in '%s'").s, nParts, dir);
+    Close();
+    ShowTemporaryNotification(w, msg, kNotif5SecsTimeOut);
+}
+
+bool PdfSplitDialog::Create(MainWindow* w, WindowTab* tab) {
+    if (!CreateToolDialog(w, tab, Tr("Split PDF"))) {
+        return false;
+    }
+    pageCount = w->ctrl->PageCount();
+    AddLine(Tr("Split"));
+    splitEdit = AddLineEdit(StrL("1"));
+    AddLineMeta();
+    TempStr dest = str::JoinTemp(path::GetPathNoExtTemp(srcPath), StrL("-<N>.pdf"));
+    AddFilesBlock(dest, L"PDF Files\0*.pdf\0All Files\0*.*\0", L"pdf");
+    AddFooter(Tr("Split"), Tr("Every N pages: 5. Or ranges: 1-3; 4-9; 10-"));
+    FinishDialog(splitEdit);
+    splitEdit->onTextChanged = MkMethod0<PdfSplitDialog, &PdfSplitDialog::Update>(this);
+    destEdit->onTextChanged = MkMethod0<PdfSplitDialog, &PdfSplitDialog::Update>(this);
+    Update();
+    return true;
+}
+
+void ShowPdfSplitDialog(MainWindow* win) {
+    if (!PageEditEngine(win) || !CanAccessDisk()) {
+        return;
+    }
+    if (win->ctrl->PageCount() < 2) {
+        return;
+    }
+    auto* dlg = new PdfSplitDialog();
+    if (!dlg->Create(win, win->CurrentTab())) {
+        delete dlg;
+    }
+}

@@ -223,6 +223,30 @@ EXPORTS
 	pdf_dict_put_dict
 	pdf_dict_put_array
 	pdf_dict_put_rect
+	pdf_dict_put_real
+	pdf_dict_puts_dict
+	pdf_add_stream
+	fz_append_string
+	fz_append_printf
+	fz_append_buffer
+	fz_new_image_from_file
+	fz_new_story
+	fz_place_story
+	fz_draw_story
+	fz_drop_story
+	pdf_drop_resource_tables
+	pdf_add_new_dict
+	pdf_dict_put_text_string
+	pdf_array_push_real
+	ucdn_get_bidi_class
+	fz_encode_character_with_fallback
+	pdf_font_writing_supported
+	fz_new_ocr_device
+	pdf_rewrite_images
+	fz_show_glyph
+	fz_drop_text
+	fz_new_base14_font
+	fz_font_flags
 	pdf_array_get_real
 	pdf_annot_push_local_xref
 	pdf_annot_pop_local_xref
@@ -1183,6 +1207,10 @@ EXPORTS
 	pdf_annot_line_ending_styles
 
 	pdf_set_annot_line_ending_styles
+	pdf_set_annot_line_caption
+	pdf_set_annot_intent
+	pdf_intent_from_name
+	pdf_dict_get_real_default
 
 	pdf_annot_creation_date
 

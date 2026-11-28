@@ -1677,6 +1677,9 @@
     <ClCompile Include="..\src\OverlayScrollbar.cpp" />
     <ClCompile Include="..\src\PDFScriptDialog.cpp" />
     <ClCompile Include="..\src\PageGridDialog.cpp" />
+    <ClCompile Include="..\src\PageMarksDialog.cpp" />
+    <ClCompile Include="..\src\BatchProcess.cpp" />
+    <ClCompile Include="..\src\Measure.cpp" />
     <ClCompile Include="..\src\PageThumbnails.cpp" />
     <ClCompile Include="..\src\PdfTools.cpp" />
     <ClCompile Include="..\src\ReadAloud.cpp" />

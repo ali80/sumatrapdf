@@ -119,6 +119,7 @@
 #include "GoogleLens.h"
 #include "CommandPalette.h"
 #include "SumatraDialogs.h"
+#include "Measure.h"
 #include "BrightnessContrastDialog.h"
 #include "NavFilesInFolder.h"
 #include "Installer.h"
@@ -2360,7 +2361,8 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
     StartPendingSearch(win);
 }
 
-void ReloadDocument(MainWindow* win, bool autoRefresh, bool canAskForPassword) {
+// engine: shown instead of the file read again (an edit of its pages)
+static void ReloadDocumentImpl(MainWindow* win, bool autoRefresh, bool canAskForPassword, EngineBase* engine) {
     WindowTab* tab = win->CurrentTab();
 
     if (!tab) {
@@ -2423,7 +2425,7 @@ void ReloadDocument(MainWindow* win, bool autoRefresh, bool canAskForPassword) {
     defer {
         EngineMupdfSetEbookLayoutAspect(previousAspect);
     };
-    DocController* ctrl = CreateControllerForEngineOrFile(nullptr, path, &pwdUI, win);
+    DocController* ctrl = CreateControllerForEngineOrFile(engine, path, &pwdUI, win);
     // We don't allow PDF-repair if it is an autorefresh because
     // a refresh event can occur before the file is finished being written,
     // in which case the repair could fail. Instead, if the file is broken,
@@ -2494,6 +2496,15 @@ void ReloadDocument(MainWindow* win, bool autoRefresh, bool canAskForPassword) {
     // reopening reads the file again: slow on a network / cloud drive
     logf("ReloadDocument: %s reloaded in %.1f ms\n", path, TimeSinceInMs(timeStart));
     DeleteFileState(fs);
+}
+
+void ReloadDocument(MainWindow* win, bool autoRefresh, bool canAskForPassword) {
+    ReloadDocumentImpl(win, autoRefresh, canAskForPassword, nullptr);
+}
+
+// show engine, an edit of the current tab's document, in its place
+void ReloadDocumentWithEngine(MainWindow* win, EngineBase* engine) {
+    ReloadDocumentImpl(win, false, false, engine);
 }
 
 constexpr int kSplitterDy = 4;
@@ -10200,7 +10211,7 @@ static Annotation* TryPasteCopiedAnnotation(MainWindow* win, WindowTab* tab, Dis
 // Place an image stamp at the canvas click (LPARAM from the context menu) or,
 // when invoked from the File menu / palette, near the top of the visible page.
 static Annotation* CreateImageStampAnnotation(MainWindow* win, WindowTab* tab, DisplayModel* dm, Pixmap* image,
-                                              LPARAM lp) {
+                                              LPARAM lp, float stampWidth = 0) {
     if (!win || !tab || !dm || !image) {
         return nullptr;
     }
@@ -10222,10 +10233,235 @@ static Annotation* CreateImageStampAnnotation(MainWindow* win, WindowTab* tab, D
     PointF ptOnPage = dm->CvtFromScreen(pt, pageNoUnderCursor);
     AnnotCreateArgs args{AnnotationType::Stamp};
     args.stampImage = image;
+    args.stampWidth = stampWidth;
     return EngineMupdfCreateAnnotation(engine, pageNoUnderCursor, ptOnPage, &args);
 }
 
-static TempStr PickImageFilePathTemp(HWND hwnd) {
+// Add Stamp copies images here, in the app data dir, and stores paths relative to it
+#define kStampsDirName "stamps"
+// a new stamp wider than this (2 inches) starts at this width
+constexpr float kNewStampMaxDx = 144.f;
+
+static TempStr StampImagePathTemp(Str image) {
+    if (path::IsAbsolute(image)) {
+        return str::DupTemp(image);
+    }
+    return GetPathInAppDataDirTemp(image);
+}
+
+static Pixmap* LoadStampImage(Str path) {
+    Str data = file::ReadFile(path);
+    if (len(data) == 0) {
+        return nullptr;
+    }
+    Pixmap* image = PixmapFromData(data);
+    str::Free(data);
+    return image;
+}
+
+static void ShowStampNotification(MainWindow* win, Str msg) {
+    NotificationCreateArgs nargs;
+    nargs.win = win;
+    nargs.timeoutMs = 3000;
+    nargs.msg = msg;
+    ShowNotification(nargs);
+}
+
+// Place the image of a Stamps entry at the click (lp) or the cursor.
+static Annotation* InsertStamp(MainWindow* win, WindowTab* tab, DisplayModel* dm, Str image, float width, LPARAM lp) {
+    TempStr path = StampImagePathTemp(image);
+    Pixmap* pix = LoadStampImage(path);
+    if (!pix) {
+        ShowStampNotification(win, fmt(Tr("Couldn't load image '%s'").s, path::GetBaseNameTemp(path)));
+        return nullptr;
+    }
+    Annotation* res = CreateImageStampAnnotation(win, tab, dm, pix, lp, width);
+    FreePixmap(pix);
+    return res;
+}
+
+// Copy an image to <app data>\stamps and save it as a Stamps entry named after
+// the file, e.g. "Company Seal.png" becomes stamp "Company Seal".
+static Stamp* AddStampFromImage(Str srcPath) {
+    Pixmap* pix = LoadStampImage(srcPath);
+    if (!pix) {
+        return nullptr;
+    }
+    float xres = pix->xres > 0 ? pix->xres : 96.f;
+    float naturalDx = (float)pix->width * 72.f / xres;
+    FreePixmap(pix);
+
+    TempStr dir = GetPathInAppDataDirTemp(StrL(kStampsDirName));
+    if (!dir::CreateAll(dir)) {
+        return nullptr;
+    }
+
+    // don't overwrite a stamp saved earlier from a file with the same name
+    TempStr name = path::GetPathNoExtTemp(path::GetBaseNameTemp(srcPath));
+    TempStr ext = path::GetExtTemp(srcPath);
+    TempStr fileName = fmt("%s%s", name, ext);
+    for (int i = 2; file::Exists(path::JoinTemp(dir, fileName)); i++) {
+        fileName = fmt("%s %d%s", name, i, ext);
+    }
+    if (!file::Copy(path::JoinTemp(dir, fileName), srcPath, true)) {
+        return nullptr;
+    }
+
+    auto* st = AllocStruct<Stamp>();
+    st->name = str::Dup(path::GetPathNoExtTemp(fileName));
+    st->image = str::Dup(path::JoinTemp(StrL(kStampsDirName), fileName));
+    st->width = naturalDx > kNewStampMaxDx ? (int)kNewStampMaxDx : 0;
+    if (!gSettings->stamps) {
+        gSettings->stamps = new Vec<Stamp*>();
+    }
+    VecAppend(*gSettings->stamps, st);
+    CreateStampCommand(st);
+    ScheduleSaveSettings();
+    return st;
+}
+
+static TempStr DateFormatTemp(const WCHAR* locale, const SYSTEMTIME& t) {
+    WCHAR buf[128]{};
+    if (!GetDateFormatEx(locale, DATE_SHORTDATE, &t, nullptr, buf, dimofi(buf), nullptr)) {
+        return {};
+    }
+    return ToUtf8Temp(WStr(buf));
+}
+
+// Persian (Solar Hijri) date with Persian digits, year first, e.g. ۱۴۰۵/۰۹/۰۷
+// (Windows' fa-IR short date is day first)
+static TempStr PersianDateTemp(const SYSTEMTIME& t) {
+    WCHAR buf[128]{};
+    if (!GetDateFormatEx(L"fa-IR", 0, &t, L"yyyy/MM/dd", buf, dimofi(buf), nullptr)) {
+        return {};
+    }
+    for (WCHAR* c = buf; *c; c++) {
+        if (*c >= L'0' && *c <= L'9') {
+            *c = (WCHAR)(0x06F0 + (*c - L'0'));
+        }
+    }
+    return ToUtf8Temp(WStr(buf));
+}
+
+// Fill in a text stamp's ${date}, ${date-fa}, ${time} and ${user}
+static TempStr ExpandStampVarsTemp(Str text) {
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    WCHAR timeBuf[64]{};
+    GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &t, nullptr, timeBuf, dimofi(timeBuf));
+
+    TempStr res = str::ReplaceTemp(text, StrL("${date-fa}"), PersianDateTemp(t));
+    res = str::ReplaceTemp(res, StrL("${date}"), DateFormatTemp(LOCALE_NAME_USER_DEFAULT, t));
+    res = str::ReplaceTemp(res, StrL("${time}"), ToUtf8Temp(WStr(timeBuf)));
+    res = str::ReplaceTemp(res, StrL("${user}"), AnnotationAuthorTemp());
+    return res;
+}
+
+// a text stamp is a bold, centered free text box with a border
+constexpr int kTextStampSize = 14;
+constexpr int kTextStampBorder = 2;
+#define kTextStampColor "#b00000"
+// the box is measured in Arial; bold text, often in Vazirmatn, is wider
+constexpr float kTextStampWidthSlack = 1.25f;
+
+static Annotation* InsertTextStamp(MainWindow* win, DisplayModel* dm, CustomCommand* cmd, Str text, float width,
+                                   LPARAM lp) {
+    Point pt = HwndGetCursorPos(win->hwndCanvas);
+    if (lp != 0) {
+        pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    }
+    int pageNo = dm->GetPageNoByPoint(pt);
+    if (pageNo < 0 && !SetPointToVisiblePage(dm, pt, pageNo)) {
+        return nullptr;
+    }
+    PointF ptOnPage = dm->CvtFromScreen(pt, pageNo);
+
+    AnnotCreateArgs args{AnnotationType::FreeText};
+    SetAnnotCreateArgs(args, cmd);
+    if (!GetCommandArg(cmd, kCmdArgColor)) {
+        ParseColor(args.col, StrL(kTextStampColor));
+    }
+    if (!GetCommandArg(cmd, kCmdArgTextSize)) {
+        args.textSize = kTextStampSize;
+    }
+    args.borderWidth = kTextStampBorder;
+    args.quadding = kQuaddingCenter;
+    args.content = ExpandStampVarsTemp(text);
+    SizeF sz = FreeTextPlacementPageSize(args);
+    args.hasRect = true;
+    args.rect = {ptOnPage.x, ptOnPage.y, width > 0 ? width : sz.dx * kTextStampWidthSlack, sz.dy};
+    Annotation* annot = EngineMupdfCreateAnnotation(dm->GetEngine(), pageNo, ptOnPage, &args);
+    if (annot) {
+        SetFreeTextFont(annot, FreeTextFontFamily(annot), kFreeTextBold);
+    }
+    return annot;
+}
+
+// Places stamp st on page pageNo at anchor, margin points in from the page
+// edges, without a window: for Batch Process
+Annotation* AddStampToPage(EngineBase* engine, Stamp* st, int pageNo, PdfMarkAnchor anchor, float margin, bool locked) {
+    bool hasImage = !str::IsEmptyOrWhiteSpace(st->image);
+    AnnotCreateArgs args{hasImage ? AnnotationType::Stamp : AnnotationType::FreeText};
+    Pixmap* pix = nullptr;
+    SizeF sz;
+    if (hasImage) {
+        pix = LoadStampImage(StampImagePathTemp(st->image));
+        if (!pix) {
+            return nullptr;
+        }
+        float xres = pix->xres > 0 ? pix->xres : 96.f;
+        float yres = pix->yres > 0 ? pix->yres : 96.f;
+        sz = {(float)pix->width * 72.f / xres, (float)pix->height * 72.f / yres};
+        if (st->width > 0 && sz.dx > 0) {
+            sz = {(float)st->width, sz.dy * (float)st->width / sz.dx};
+        }
+        args.stampImage = pix;
+        args.stampWidth = (float)st->width;
+    } else {
+        ParsedColor* col = GetParsedColor(st->color);
+        if (col->parsedOk) {
+            args.col = *col;
+        } else {
+            ParseColor(args.col, StrL(kTextStampColor));
+        }
+        args.textSize = st->textSize > 0 ? st->textSize : kTextStampSize;
+        args.borderWidth = kTextStampBorder;
+        args.quadding = kQuaddingCenter;
+        // Settings values are single-line: \n in Text is a line break
+        args.content = ExpandStampVarsTemp(str::ReplaceTemp(st->text, StrL("\\n"), StrL("\n")));
+        SizeF measured = FreeTextPlacementPageSize(args);
+        sz = {st->width > 0 ? (float)st->width : measured.dx * kTextStampWidthSlack, measured.dy};
+    }
+
+    // anchors are in reading order, 3 per row
+    RectF page = engine->PageMediabox(pageNo);
+    int col = (int)anchor % 3;
+    int row = (int)anchor / 3;
+    float x = page.x + (page.dx - sz.dx) / 2;
+    if (col != 1) {
+        x = col == 0 ? page.x + margin : page.x + page.dx - margin - sz.dx;
+    }
+    float y = page.y + (page.dy - sz.dy) / 2;
+    if (row != 1) {
+        y = row == 0 ? page.y + margin : page.y + page.dy - margin - sz.dy;
+    }
+    if (!hasImage) {
+        args.hasRect = true;
+        args.rect = {x, y, sz.dx, sz.dy};
+    }
+
+    Annotation* annot = EngineMupdfCreateAnnotation(engine, pageNo, {x, y}, &args);
+    FreePixmap(pix);
+    if (annot && !hasImage) {
+        SetFreeTextFont(annot, FreeTextFontFamily(annot), kFreeTextBold);
+    }
+    if (annot && locked) {
+        SetLocked(annot, true);
+    }
+    return annot;
+}
+
+TempStr PickImageFilePathTemp(HWND hwnd) {
     WCHAR pathW[MAX_PATH + 1]{};
     str::Builder fileFilter;
     fileFilter.Reserve(256);
@@ -11030,6 +11266,25 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
         }
 
+        case CmdAddWatermark:
+        case CmdAddHeaderFooter:
+        case CmdAddPageNumbers:
+        case CmdAddBatesNumbering:
+            PageMarksCommand(win, cmdId, cmd);
+            break;
+
+        case CmdBatchProcess:
+            ShowBatchProcessDialog(win);
+            break;
+
+        case CmdMeasureDistance:
+        case CmdMeasurePerimeter:
+        case CmdMeasureArea:
+        case CmdMeasureSetScale:
+        case CmdMeasureCalibrate:
+            lastCreatedAnnot = MeasureCommand(win, cmdId, invokedCmdId, cmd, isAnnotationPlacementCommit);
+            break;
+
         case CmdShowSignatures:
             if (win) {
                 ShowSidebarView(win, SidebarView::Signatures);
@@ -11090,6 +11345,17 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdExpandToCurrentPage:
             ExpandTocToCurrentPage(win);
+            break;
+
+        case CmdTocAddBookmark:
+        case CmdTocRenameBookmark:
+        case CmdTocDeleteBookmark:
+        case CmdTocMoveBookmarkUp:
+        case CmdTocMoveBookmarkDown:
+        case CmdTocIndentBookmark:
+        case CmdTocOutdentBookmark:
+        case CmdTocSetBookmarkDest:
+            TocBookmarkCommand(win, cmdId);
             break;
 
         case CmdAutoGenerateTOC: {
@@ -11563,6 +11829,34 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdPdfExtractPages:
             ShowPdfExtractPagesDialog(win);
+            break;
+
+        case CmdPdfRotatePageLeft:
+            RotateCurrentPdfPage(win, 270);
+            break;
+
+        case CmdPdfRotatePageRight:
+            RotateCurrentPdfPage(win, 90);
+            break;
+
+        case CmdPdfRotatePages:
+            ShowPdfRotatePagesDialog(win);
+            break;
+
+        case CmdPdfCropPages:
+            ShowPdfCropPagesDialog(win);
+            break;
+
+        case CmdPdfInsertBlankPage:
+            InsertBlankPdfPage(win);
+            break;
+
+        case CmdPdfInsertPages:
+            ShowPdfInsertPagesDialog(win);
+            break;
+
+        case CmdPdfSplit:
+            ShowPdfSplitDialog(win);
             break;
 
         case CmdPdfEncrypt:
@@ -12076,6 +12370,22 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         } break;
 
+        case CmdToggleAnnotationLock: {
+            // the annotation under the context menu point, else the selected one
+            Annotation* annot = tab ? GetAnnotionUnderCursor(tab, nullptr, lp) : nullptr;
+            if (!annot && tab) {
+                annot = tab->selectedAnnotation;
+            }
+            if (!annot) {
+                return 0;
+            }
+            bool locked = !IsLocked(annot);
+            SetLocked(annot, locked);
+            MainWindowRerender(win);
+            ShowStampNotification(win, locked ? Tr("Annotation locked") : Tr("Annotation unlocked"));
+            return 0;
+        } break;
+
         case CmdDiscardChanges: {
             // revert to the on-disk version, discarding unsaved changes (same as
             // the tab context menu); makes it work from the command palette too
@@ -12297,6 +12607,61 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             }
             lastCreatedAnnot = CreateImageStampAnnotation(win, tab, dm, image, lp);
             FreePixmap(image);
+        } break;
+
+        case CmdInsertStamp: {
+            if (!win || !tab || !dm || !cmd) {
+                return 0;
+            }
+            EngineBase* engine = dm->GetEngine();
+            if (!engine || !EngineSupportsAnnotations(engine)) {
+                return 0;
+            }
+            // Float from a Stamps entry, Int from a [CmdInsertStamp ... width=N] definition
+            CommandArg* widthArg = GetCommandArg(cmd, kCmdArgWidth);
+            float width = 0;
+            if (widthArg) {
+                width = widthArg->type == CommandArg::Type::Float ? widthArg->floatVal : (float)widthArg->intVal;
+            }
+
+            // placing, styling and locking it is one undo step
+            EngineMupdfBeginOperation(engine, "Insert stamp");
+            Str text = GetCommandStringArg(cmd, kCmdArgText, {});
+            if (len(text) > 0) {
+                lastCreatedAnnot = InsertTextStamp(win, dm, cmd, text, width, lp);
+            } else if (CanAccessDisk()) {
+                Str image = GetCommandStringArg(cmd, kCmdArgImage, {});
+                lastCreatedAnnot = InsertStamp(win, tab, dm, image, width, lp);
+            }
+            if (lastCreatedAnnot && GetCommandBoolArg(cmd, kCmdArgLocked, false)) {
+                SetLocked(lastCreatedAnnot, true);
+            }
+            EngineMupdfEndOperation(engine);
+        } break;
+
+        case CmdAddStamp: {
+            // pick an image, keep it as a stamp and place it on the page
+            if (!win || !CanAccessDisk() || !HasPermission(Perm::SavePreferences)) {
+                return 0;
+            }
+            TempStr path = PickImageFilePathTemp(win->hwndFrame);
+            if (len(path) == 0 || !IsMainWindowValidAndNotClosing(win)) {
+                return 0;
+            }
+            Stamp* st = AddStampFromImage(path);
+            if (!st) {
+                ShowStampNotification(win, fmt(Tr("Couldn't load image '%s'").s, path::GetBaseNameTemp(path)));
+                return 0;
+            }
+            ShowStampNotification(win, fmt(Tr("Added stamp '%s'").s, st->name));
+
+            // the dialog's message loop can reload or close the document
+            tab = win->CurrentTab();
+            dm = win->AsFixed();
+            if (!tab || !dm || !dm->GetEngine() || !EngineSupportsAnnotations(dm->GetEngine())) {
+                return 0;
+            }
+            lastCreatedAnnot = InsertStamp(win, tab, dm, st->image, (float)st->width, lp);
         } break;
 
         case CmdToggleLightDarkTheme:
@@ -14778,6 +15143,12 @@ static bool MaybeTranslateAccelerator(MSG& msg) {
     }
 
     // Up / Down in the focused thumbnails panel go through its pages
+    // F2 / Del / Ins / Alt+Shift+arrows edit the focused bookmarks tree
+    bool isKeyDown = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
+    if (isKeyDown && TocTreeTakesKey(FindMainWindowByHwnd(msg.hwnd), msg.hwnd, msg.wParam)) {
+        return true;
+    }
+
     if (msg.message == WM_KEYDOWN && ThumbnailsTakeKey(FindMainWindowByHwnd(msg.hwnd), msg.hwnd, msg.wParam)) {
         return false;
     }
@@ -16488,7 +16859,8 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
 
     // when running a command-line tool (e.g. `info file.pdf`), keep logging off
     // the console so it doesn't contaminate the tool's stdout (issue #5677)
-    bool isTool = IsRunningTool();
+    // -batch prints its results there too
+    bool isTool = IsRunningTool() || len(flags.batchAction) > 0;
     if (!IsDebuggerPresent() && !isTool) {
         // VSCode shows both debugger output and console out which doubles the logging
         // TODO: only if AttachConsole() succeeds?
@@ -16786,6 +17158,11 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
 
     if (len(flags.pathsToBenchmark) > 0) {
         BenchFileOrDir(flags.pathsToBenchmark);
+    }
+
+    if (len(flags.batchAction) > 0) {
+        exitCode = RunBatchFromCmdLine(flags);
+        goto Exit;
     }
 
     if (flags.exitImmediately) {

@@ -25,6 +25,7 @@
 
 extern "C" {
 #include <mupdf/pdf.h>
+#include "mupdf/ucdn.h"
 #if OS_WIN
 #include "mupdf/pkcs7-windows.h"
 #elif OS_DARWIN
@@ -3707,7 +3708,8 @@ EngineBase* EngineMupdf::Clone() {
     // prefer re-loading from the file: it streams large documents on demand
     // rather than copying them, and is the cheapest path when the file is present.
     EngineMupdf* clone = nullptr;
-    if (FilePath()) {
+    // an edit of the pages is only in memory
+    if (FilePath() && !pagesEdited) {
         clone = new EngineMupdf();
         if (!clone->Load(FilePath(), pwdUI)) {
             delete clone;
@@ -5764,6 +5766,369 @@ TocTree* EngineMupdf::BuildToc() {
     realRoot->child = root;
     tocTree = AllocTocTree(arena, realRoot);
     return tocTree;
+}
+
+//--- bookmarks (outline) editing
+
+// Entries are edited as pdf objects rather than through fz_outline_iterator:
+// its update rewrites the destination from a uri (dropping named destinations
+// and actions) and it can't move an entry. An entry is named by its object
+// number, which a move keeps.
+
+// BuildTocTree() stops at this depth; the entries must line up with its items
+static constexpr int kMaxOutlineDepth = 64;
+static constexpr int kMaxOutlineEntries = 1 << 20;
+
+static pdf_obj* OutlinesDict(fz_context* ctx, pdf_document* doc) {
+    pdf_obj* root = pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root));
+    return pdf_dict_get(ctx, root, PDF_NAME(Outlines));
+}
+
+// in the order fz_load_outline() visits them: entry, its children, next sibling
+static void CollectOutlineEntries(fz_context* ctx, pdf_obj* first, int depth, Vec<pdf_obj*>& out) {
+    if (depth >= kMaxOutlineDepth) {
+        return;
+    }
+    for (pdf_obj* o = first; o && len(out) < kMaxOutlineEntries; o = pdf_dict_get(ctx, o, PDF_NAME(Next))) {
+        VecAppend(out, o);
+        CollectOutlineEntries(ctx, pdf_dict_get(ctx, o, PDF_NAME(First)), depth + 1, out);
+    }
+}
+
+static void CollectTocItems(TocItem* item, Vec<TocItem*>& out) {
+    for (; item; item = item->next) {
+        VecAppend(out, item);
+        CollectTocItems(item->child, out);
+    }
+}
+
+static int CountOutlineNodes(fz_outline* o) {
+    int n = 0;
+    for (; o; o = o->next) {
+        n += 1 + CountOutlineNodes(o->down);
+    }
+    return n;
+}
+
+bool EngineMupdfCanEditOutline(EngineBase* engine) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    return e && e->pdfdoc && !e->HasChapters();
+}
+
+// The bookmarks backed by outline entries, with their object numbers. Leaves
+// out attachments and a TOC generated from headings
+void EngineMupdfOutlineEntries(EngineBase* engine, Vec<TocItem*>& itemsOut, Vec<int>& objsOut) {
+    VecReset(itemsOut);
+    VecReset(objsOut);
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!EngineMupdfCanEditOutline(engine) || !e->outline || !e->tocTree || !e->tocTree->root) {
+        return;
+    }
+    auto* ctx = e->Ctx();
+    ScopedRecursiveMutex scope(&e->docLock);
+    Vec<pdf_obj*> entries;
+    fz_try(ctx) {
+        pdf_obj* outlines = OutlinesDict(ctx, e->pdfdoc);
+        CollectOutlineEntries(ctx, pdf_dict_get(ctx, outlines, PDF_NAME(First)), 0, entries);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        return;
+    }
+    // attachments follow the outline entries
+    Vec<TocItem*> items;
+    CollectTocItems(e->tocTree->root->child, items);
+    int n = len(entries);
+    if (n != CountOutlineNodes(e->outline) || len(items) < n) {
+        logf("EngineMupdfOutlineEntries: %d entries don't match the tree\n", n);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        VecAppend(itemsOut, items[i]);
+        VecAppend(objsOut, pdf_to_num(ctx, entries[i]));
+    }
+}
+
+static pdf_obj* FindOutlineEntry(fz_context* ctx, const Vec<pdf_obj*>& entries, int num) {
+    for (pdf_obj* o : entries) {
+        if (pdf_to_num(ctx, o) == num) {
+            return o;
+        }
+    }
+    return nullptr;
+}
+
+static void PutOrDel(fz_context* ctx, pdf_obj* dict, pdf_obj* key, pdf_obj* val) {
+    if (val) {
+        pdf_dict_put(ctx, dict, key, val);
+    } else {
+        pdf_dict_del(ctx, dict, key);
+    }
+}
+
+static void UnlinkOutlineEntry(fz_context* ctx, pdf_obj* node) {
+    pdf_obj* parent = pdf_keep_obj(ctx, pdf_dict_get(ctx, node, PDF_NAME(Parent)));
+    pdf_obj* prev = pdf_keep_obj(ctx, pdf_dict_get(ctx, node, PDF_NAME(Prev)));
+    pdf_obj* next = pdf_keep_obj(ctx, pdf_dict_get(ctx, node, PDF_NAME(Next)));
+    fz_try(ctx) {
+        PutOrDel(ctx, prev ? prev : parent, prev ? PDF_NAME(Next) : PDF_NAME(First), next);
+        PutOrDel(ctx, next ? next : parent, next ? PDF_NAME(Prev) : PDF_NAME(Last), prev);
+        pdf_dict_del(ctx, node, PDF_NAME(Prev));
+        pdf_dict_del(ctx, node, PDF_NAME(Next));
+    }
+    fz_always(ctx) {
+        pdf_drop_obj(ctx, parent);
+        pdf_drop_obj(ctx, prev);
+        pdf_drop_obj(ctx, next);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
+// after == nullptr makes node the first child
+static void LinkOutlineEntry(fz_context* ctx, pdf_obj* node, pdf_obj* parent, pdf_obj* after) {
+    pdf_obj* next = after ? pdf_dict_get(ctx, after, PDF_NAME(Next)) : pdf_dict_get(ctx, parent, PDF_NAME(First));
+    next = pdf_keep_obj(ctx, next);
+    fz_try(ctx) {
+        pdf_dict_put(ctx, node, PDF_NAME(Parent), parent);
+        PutOrDel(ctx, node, PDF_NAME(Prev), after);
+        PutOrDel(ctx, node, PDF_NAME(Next), next);
+        pdf_dict_put(ctx, after ? after : parent, after ? PDF_NAME(Next) : PDF_NAME(First), node);
+        pdf_dict_put(ctx, next ? next : parent, next ? PDF_NAME(Prev) : PDF_NAME(Last), node);
+    }
+    fz_always(ctx) {
+        pdf_drop_obj(ctx, next);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
+// /Count of an open entry is the number of its visible descendants; a closed
+// one stores the negative of what opening it would show. Returns the former
+static int RecountOutline(fz_context* ctx, pdf_obj* node, bool isOutlines, int depth) {
+    int visible = 0;
+    if (depth < kMaxOutlineDepth * 4) {
+        for (pdf_obj* c = pdf_dict_get(ctx, node, PDF_NAME(First)); c; c = pdf_dict_get(ctx, c, PDF_NAME(Next))) {
+            int sub = RecountOutline(ctx, c, false, depth + 1);
+            bool open = pdf_dict_get_int(ctx, c, PDF_NAME(Count)) > 0;
+            visible += 1 + (open ? sub : 0);
+        }
+    }
+    pdf_obj* countObj = pdf_dict_get(ctx, node, PDF_NAME(Count));
+    int count = pdf_to_int(ctx, countObj);
+    int want = (isOutlines || count > 0) ? visible : -visible;
+    if (visible == 0 && !isOutlines) {
+        if (countObj) {
+            pdf_dict_del(ctx, node, PDF_NAME(Count));
+        }
+    } else if (!countObj || count != want) {
+        pdf_dict_put_int(ctx, node, PDF_NAME(Count), want);
+    }
+    return visible;
+}
+
+// an entry that gets its first child is shown open
+static void OpenIfLeaf(fz_context* ctx, pdf_obj* node, bool isOutlines) {
+    if (!isOutlines && !pdf_dict_get(ctx, node, PDF_NAME(First))) {
+        pdf_dict_put_int(ctx, node, PDF_NAME(Count), 1);
+    }
+}
+
+// [page /XYZ left top null] with pos (top-left of the view) in page coordinates
+static pdf_obj* NewXyzDest(fz_context* ctx, pdf_document* doc, int pageNo, PointF pos) {
+    pdf_obj* pageObj = pdf_lookup_page_obj(ctx, doc, pageNo - 1);
+    fz_matrix ctm;
+    pdf_page_obj_transform(ctx, pageObj, nullptr, &ctm);
+    fz_point p = fz_transform_point_xy(pos.x, pos.y, fz_invert_matrix(ctm));
+    pdf_obj* dest = pdf_new_array(ctx, doc, 5);
+    fz_try(ctx) {
+        pdf_array_push(ctx, dest, pageObj);
+        pdf_array_push(ctx, dest, PDF_NAME(XYZ));
+        // unrotated: keep the horizontal scroll; rotated: pdf x is the vertical
+        bool rotated = ctm.a == 0 && ctm.d == 0;
+        if (rotated) {
+            pdf_array_push_real(ctx, dest, p.x);
+        } else {
+            pdf_array_push(ctx, dest, PDF_NULL);
+        }
+        pdf_array_push_real(ctx, dest, p.y);
+        pdf_array_push(ctx, dest, PDF_NULL);
+    }
+    fz_catch(ctx) {
+        pdf_drop_obj(ctx, dest);
+        fz_rethrow(ctx);
+    }
+    return dest;
+}
+
+static void SetOutlineDest(fz_context* ctx, pdf_document* doc, pdf_obj* node, int pageNo, PointF pos) {
+    pdf_dict_del(ctx, node, PDF_NAME(A));
+    pdf_dict_put_drop(ctx, node, PDF_NAME(Dest), NewXyzDest(ctx, doc, pageNo, pos));
+}
+
+static bool IsInSubtree(fz_context* ctx, pdf_obj* node, pdf_obj* root) {
+    for (int i = 0; node && i < kMaxOutlineEntries; i++) {
+        if (!pdf_objcmp(ctx, node, root)) {
+            return true;
+        }
+        node = pdf_dict_get(ctx, node, PDF_NAME(Parent));
+    }
+    return false;
+}
+
+static pdf_obj* EnsureOutlinesDict(fz_context* ctx, pdf_document* doc) {
+    pdf_obj* outlines = OutlinesDict(ctx, doc);
+    if (outlines) {
+        return outlines;
+    }
+    pdf_obj* root = pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root));
+    outlines = pdf_add_new_dict(ctx, doc, 4);
+    pdf_dict_put(ctx, outlines, PDF_NAME(Type), PDF_NAME(Outlines));
+    pdf_dict_put_drop(ctx, root, PDF_NAME(Outlines), outlines);
+    return outlines;
+}
+
+// Add / Move: put node under parent, after a sibling
+static int PlaceOutlineEntry(fz_context* ctx, pdf_document* doc, const OutlineEdit& edit, Vec<pdf_obj*>& entries,
+                             pdf_obj* node) {
+    pdf_obj* outlines = EnsureOutlinesDict(ctx, doc);
+    pdf_obj* parent = edit.parent ? FindOutlineEntry(ctx, entries, edit.parent) : outlines;
+    pdf_obj* after = edit.after ? FindOutlineEntry(ctx, entries, edit.after) : nullptr;
+    if (!parent || (edit.after && !after)) {
+        fz_throw(ctx, FZ_ERROR_ARGUMENT, "no outline entry %d / %d", edit.parent, edit.after);
+    }
+    if (after && pdf_objcmp(ctx, pdf_dict_get(ctx, after, PDF_NAME(Parent)), parent)) {
+        fz_throw(ctx, FZ_ERROR_ARGUMENT, "outline entry %d isn't a child of %d", edit.after, edit.parent);
+    }
+    bool isMove = edit.kind == OutlineEditKind::Move;
+    if (isMove && (IsInSubtree(ctx, parent, node) || (after && !pdf_objcmp(ctx, after, node)))) {
+        fz_throw(ctx, FZ_ERROR_ARGUMENT, "can't move outline entry %d into itself", edit.obj);
+    }
+    if (isMove) {
+        UnlinkOutlineEntry(ctx, node);
+    }
+    OpenIfLeaf(ctx, parent, !edit.parent);
+    LinkOutlineEntry(ctx, node, parent, after);
+    RecountOutline(ctx, outlines, true, 0);
+    return pdf_to_num(ctx, node);
+}
+
+static int EditOutline(fz_context* ctx, pdf_document* doc, const OutlineEdit& edit) {
+    pdf_obj* outlines = OutlinesDict(ctx, doc);
+    Vec<pdf_obj*> entries;
+    if (outlines) {
+        CollectOutlineEntries(ctx, pdf_dict_get(ctx, outlines, PDF_NAME(First)), 0, entries);
+    }
+    if (edit.kind == OutlineEditKind::Add) {
+        pdf_obj* node = pdf_add_new_dict(ctx, doc, 4);
+        int res = 0;
+        fz_try(ctx) {
+            pdf_dict_put_text_string(ctx, node, PDF_NAME(Title), CStrTemp(edit.title));
+            SetOutlineDest(ctx, doc, node, edit.pageNo, edit.pos);
+            res = PlaceOutlineEntry(ctx, doc, edit, entries, node);
+        }
+        fz_always(ctx) {
+            pdf_drop_obj(ctx, node);
+        }
+        fz_catch(ctx) {
+            fz_rethrow(ctx);
+        }
+        return res;
+    }
+
+    pdf_obj* node = FindOutlineEntry(ctx, entries, edit.obj);
+    if (!node) {
+        fz_throw(ctx, FZ_ERROR_ARGUMENT, "no outline entry %d", edit.obj);
+    }
+    switch (edit.kind) {
+        case OutlineEditKind::Rename:
+            pdf_dict_put_text_string(ctx, node, PDF_NAME(Title), CStrTemp(edit.title));
+            break;
+        case OutlineEditKind::SetDest:
+            SetOutlineDest(ctx, doc, node, edit.pageNo, edit.pos);
+            break;
+        case OutlineEditKind::Delete:
+            UnlinkOutlineEntry(ctx, node);
+            RecountOutline(ctx, outlines, true, 0);
+            break;
+        case OutlineEditKind::Move:
+            PlaceOutlineEntry(ctx, doc, edit, entries, node);
+            break;
+        default:
+            break;
+    }
+    return edit.obj;
+}
+
+// One undo step. Call EngineMupdfReloadOutline() after to show it.
+// *objOut is the edited or new entry
+bool EngineMupdfEditOutline(EngineBase* engine, const OutlineEdit& edit, int* objOut) {
+    *objOut = 0;
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!EngineMupdfCanEditOutline(engine)) {
+        return false;
+    }
+    auto* ctx = e->Ctx();
+    bool ok = false;
+    {
+        ScopedEngineOperation op(engine, "Edit bookmarks");
+        ScopedRecursiveMutex docScope(&e->docLock);
+        fz_try(ctx) {
+            *objOut = EditOutline(ctx, e->pdfdoc, edit);
+            ok = true;
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            logf("EngineMupdfEditOutline: failed: '%s'\n", Str(fz_caught_message(ctx)));
+        }
+    }
+    if (ok) {
+        e->modifiedAnnotations = true;
+        e->outlineEdited = true;
+    }
+    return ok;
+}
+
+// Re-reads the outline into a new TOC tree. tocChanged runs once the engine
+// returns the new tree and before the old one is freed
+void EngineMupdfReloadOutline(EngineBase* engine, const Func0& tocChanged) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc) {
+        return;
+    }
+    // a TOC generated from headings would replace the edited one
+    EngineMupdfCancelHeadingToc(engine);
+    auto* ctx = e->Ctx();
+    TocTree* oldTree = nullptr;
+    fz_outline* oldOutline = nullptr;
+    {
+        ScopedRecursiveMutex scope(&e->docLock);
+        fz_outline* outline = nullptr;
+        fz_try(ctx) {
+            outline = fz_load_outline(ctx, e->_doc);
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            logf("EngineMupdfReloadOutline: couldn't load outline\n");
+        }
+        oldTree = e->tocTree;
+        oldOutline = e->outline;
+        e->tocTree = nullptr;
+        e->outline = outline;
+        e->headingTocStarted = true;
+        e->headingTocDone = true;
+        e->BuildToc();
+    }
+    tocChanged.Call();
+    DestroyTocTree(oldTree);
+    fz_drop_outline(ctx, oldOutline);
+}
+
+bool EngineMupdfOutlineEdited(EngineBase* engine) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    return e && e->outlineEdited;
 }
 
 // engine-owned; do not delete
@@ -9708,7 +10073,8 @@ bool EngineMupdfSaveUpdated(EngineBase* engine, Str path, const ShowErrorCb& sho
     // the first change started reading the file; finish now if it hasn't.
     // Before docLock: the swap takes pagesLock first
     bool inPlace = str::Eq(path, currPath);
-    if (inPlace && !epdf->fileBytes && epdf->fileSizeAtLoad > 0 && pdf_can_be_saved_incrementally(ctx, epdf->pdfdoc)) {
+    bool incremental = !epdf->pagesEdited && pdf_can_be_saved_incrementally(ctx, epdf->pdfdoc);
+    if (inPlace && !epdf->fileBytes && epdf->fileSizeAtLoad > 0 && incremental) {
         Str data = ReadFileLogged(path, StrL("save"));
         UseFileBytes(epdf, data);
         str::Free(data);
@@ -9719,7 +10085,7 @@ bool EngineMupdfSaveUpdated(EngineBase* engine, Str path, const ShowErrorCb& sho
     save_opts = gPdfDefaultWriteOptions;
     // TODO: if saving to a new file, don't do incremental and linearlize?
     // save_opts.do_linear = 1;
-    save_opts.do_incremental = pdf_can_be_saved_incrementally(ctx, epdf->pdfdoc);
+    save_opts.do_incremental = incremental;
     save_opts.do_compress = 1;
     save_opts.do_compress_images = 1;
     save_opts.do_compress_fonts = 1;
@@ -10359,6 +10725,944 @@ bool EngineMupdfApplyRedactions(EngineBase* engine, Vec<Annotation*>& deletedOut
     return any;
 }
 
+//--- page marks: watermarks, headers / footers, page numbers, Bates numbers
+//
+// Marks go into the page content, not annotations: every viewer and printer
+// shows them, a Bates number can't be moved or deleted by accident, and only
+// content can be behind the page's own text. Each mark is a Form XObject
+// inside /Artifact marked content, so tools can still tell it apart:
+//
+//   /Contents [ behind marks ] [ q ] [ original content ... ] [ Q over marks ]
+//
+// Text is laid out by mupdf's HTML engine: any font, fallback fonts for any
+// script, right-to-left lines.
+
+#define kPageMarkXObjPrefix "SumMark"
+#define kPageMarkOpacityGs "SumMarkOpacity"
+// wide enough that a line never wraps
+constexpr float kPageMarkLayoutDx = 20000;
+
+static void AppendHtmlEscaped(str::Builder& b, Str s) {
+    for (int i = 0; i < len(s); i++) {
+        char c = s.s[i];
+        switch (c) {
+            case '<':
+                b.Append(StrL("&lt;"));
+                break;
+            case '>':
+                b.Append(StrL("&gt;"));
+                break;
+            case '&':
+                b.Append(StrL("&amp;"));
+                break;
+            default:
+                b.AppendChar(c);
+        }
+    }
+}
+
+// {page}, {pages}, {bates}, {date}, {file} for the idx-th of nMarked pages,
+// e.g. "Page {page} of {pages}" => "Page 3 of 10"
+// U+202A LEFT-TO-RIGHT EMBEDDING, U+202C POP DIRECTIONAL FORMATTING
+#define kBidiLre "\xE2\x80\xAA"
+#define kBidiPdf "\xE2\x80\xAC"
+
+// a variable's value stays left-to-right inside right-to-left text: mupdf's
+// bidi would show "2026-11-28" as "28-11-2026" in a Persian line
+static TempStr ReplaceMarkVarTemp(Str s, Str var, Str value) {
+    return str::ReplaceTemp(s, var, fmt("%s%s%s", StrL(kBidiLre), value, StrL(kBidiPdf)));
+}
+
+static TempStr ExpandPageMarkVarsTemp(Str text, const PdfPageMarks& m, int idx, int nMarked) {
+    TempStr res = str::DupTemp(text);
+    res = ReplaceMarkVarTemp(res, StrL("{page}"), fmt("%d", m.pageNumberStart + idx));
+    res = ReplaceMarkVarTemp(res, StrL("{pages}"), fmt("%d", m.pageNumberStart + nMarked - 1));
+    TempStr numFmt = fmt("%%0%dd", limitValue(m.batesDigits, 1, 20));
+    TempStr bates = fmt("%s%s%s", m.batesPrefix, fmt(CStrTemp(numFmt), m.batesStart + idx), m.batesSuffix);
+    res = ReplaceMarkVarTemp(res, StrL("{bates}"), bates);
+    res = ReplaceMarkVarTemp(res, StrL("{date}"), m.date);
+    res = ReplaceMarkVarTemp(res, StrL("{file}"), m.fileName);
+    return res;
+}
+
+// a font name that can't break out of the CSS it goes into
+static TempStr CssFontNameTemp(Str name) {
+    str::Builder b;
+    for (int i = 0; i < len(name); i++) {
+        char c = name.s[i];
+        if (c == '\'' || c == '"' || c == ';' || c == '{' || c == '}' || c == '\\' || c == '<') {
+            continue;
+        }
+        b.AppendChar(c);
+    }
+    if (len(b) == 0) {
+        return str::DupTemp(StrL("sans-serif"));
+    }
+    return str::DupTemp(ToStr(b));
+}
+
+// one line of text, drawn from (0, 0) to the right and down. Throws
+static fz_display_list* NewPageMarkTextList(fz_context* ctx, const PdfPageMark& mark, Str text) {
+    str::Builder html;
+    html.Append(StrL("<p dir=\"auto\">"));
+    AppendHtmlEscaped(html, text);
+    html.Append(StrL("</p>"));
+    auto toByte = [](float v) { return (int)(limitValue(v, 0.f, 1.f) * 255 + 0.5f); };
+    TempStr css = fmt("@page{margin:0} body{margin:0} p{margin:0;white-space:pre;font-family:'%s';color:#%02x%02x%02x}",
+                      CssFontNameTemp(mark.fontName), toByte(mark.rgb[0]), toByte(mark.rgb[1]), toByte(mark.rgb[2]));
+
+    fz_buffer* buf = fz_new_buffer_from_copied_data(ctx, (const u8*)CStrTemp(ToStr(html)), (size_t)len(html) + 1);
+    fz_story* story = nullptr;
+    fz_device* dev = nullptr;
+    fz_display_list* list = nullptr;
+    fz_var(story);
+    fz_var(dev);
+    fz_var(list);
+    fz_try(ctx) {
+        story = fz_new_story(ctx, buf, CStrTemp(css), mark.fontSize, nullptr);
+        fz_rect where = fz_make_rect(0, 0, kPageMarkLayoutDx, kPageMarkLayoutDx);
+        fz_place_story(ctx, story, where, nullptr);
+        list = fz_new_display_list(ctx, where);
+        dev = fz_new_list_device(ctx, list);
+        fz_draw_story(ctx, story, dev, fz_identity);
+        fz_close_device(ctx, dev);
+    }
+    fz_always(ctx) {
+        fz_drop_device(ctx, dev);
+        fz_drop_story(ctx, story);
+        fz_drop_buffer(ctx, buf);
+    }
+    fz_catch(ctx) {
+        fz_drop_display_list(ctx, list);
+        fz_rethrow(ctx);
+    }
+    return list;
+}
+
+// the image, dx points wide, keeping its aspect ratio. Throws
+static fz_display_list* NewPageMarkImageList(fz_context* ctx, fz_image* image, float dx) {
+    float xres = image->xres > 0 ? (float)image->xres : 96.f;
+    float yres = image->yres > 0 ? (float)image->yres : 96.f;
+    float aspect = ((float)image->h / yres) / ((float)image->w / xres);
+    fz_rect r = fz_make_rect(0, 0, dx, dx * aspect);
+    fz_display_list* list = fz_new_display_list(ctx, r);
+    fz_device* dev = nullptr;
+    fz_var(dev);
+    fz_try(ctx) {
+        dev = fz_new_list_device(ctx, list);
+        fz_fill_image(ctx, dev, image, fz_scale(r.x1, r.y1), 1, fz_default_color_params);
+        fz_close_device(ctx, dev);
+    }
+    fz_always(ctx) {
+        fz_drop_device(ctx, dev);
+    }
+    fz_catch(ctx) {
+        fz_drop_display_list(ctx, list);
+        fz_rethrow(ctx);
+    }
+    return list;
+}
+
+// what list draws, not the area it was laid out in. Throws
+static fz_rect PageMarkInkBounds(fz_context* ctx, fz_display_list* list) {
+    fz_rect r = fz_empty_rect;
+    fz_device* dev = fz_new_bbox_device(ctx, &r);
+    fz_try(ctx) {
+        fz_run_display_list(ctx, list, dev, fz_identity, fz_infinite_rect, nullptr);
+        fz_close_device(ctx, dev);
+    }
+    fz_always(ctx) {
+        fz_drop_device(ctx, dev);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+    return r;
+}
+
+// moves a mark with bounds b to its anchor on the page view (as shown, origin
+// top-left), rotated about its center
+static fz_matrix PageMarkPlacement(fz_rect b, fz_rect view, const PdfPageMark& mark) {
+    fz_matrix m = fz_translate(-(b.x0 + b.x1) / 2, -(b.y0 + b.y1) / 2);
+    // y grows down, so counter-clockwise is a negative angle
+    m = fz_concat(m, fz_rotate(-mark.rotation));
+    fz_rect rb = fz_transform_rect(b, m);
+
+    int col = (int)mark.anchor % 3;
+    int row = (int)mark.anchor / 3;
+    float x = (view.x0 + view.x1) / 2;
+    if (col == 0) {
+        x = view.x0 + mark.margin - rb.x0;
+    } else if (col == 2) {
+        x = view.x1 - mark.margin - rb.x1;
+    }
+    float y = (view.y0 + view.y1) / 2;
+    if (row == 0) {
+        y = view.y0 + mark.margin - rb.y0;
+    } else if (row == 2) {
+        y = view.y1 - mark.margin - rb.y1;
+    }
+    return fz_concat(m, fz_translate(x, y));
+}
+
+// a Form XObject drawing list at place. pageCtm maps the page's PDF space to
+// the view, box is the page box in PDF space. Throws
+static pdf_obj* NewPageMarkXObject(fz_context* ctx, pdf_document* doc, fz_display_list* list, fz_matrix place,
+                                   fz_matrix pageCtm, fz_rect box, float opacity) {
+    pdf_obj* res = pdf_new_dict(ctx, doc, 2);
+    fz_buffer* buf = nullptr;
+    fz_device* dev = nullptr;
+    pdf_obj* xobj = nullptr;
+    fz_var(buf);
+    fz_var(dev);
+    fz_try(ctx) {
+        buf = fz_new_buffer(ctx, 1024);
+        if (opacity < 1) {
+            pdf_obj* gsDict = pdf_dict_put_dict(ctx, res, PDF_NAME(ExtGState), 1);
+            pdf_obj* gs = pdf_dict_puts_dict(ctx, gsDict, kPageMarkOpacityGs, 3);
+            pdf_dict_put(ctx, gs, PDF_NAME(Type), PDF_NAME(ExtGState));
+            pdf_dict_put_real(ctx, gs, PDF_NAME(ca), opacity);
+            pdf_dict_put_real(ctx, gs, PDF_NAME(CA), opacity);
+            fz_append_string(ctx, buf, "/" kPageMarkOpacityGs " gs\n");
+        }
+        dev = pdf_new_pdf_device(ctx, doc, fz_invert_matrix(pageCtm), res, buf);
+        fz_run_display_list(ctx, list, dev, place, fz_infinite_rect, nullptr);
+        fz_close_device(ctx, dev);
+        xobj = pdf_new_xobject(ctx, doc, box, fz_identity, res, buf);
+    }
+    fz_always(ctx) {
+        fz_drop_device(ctx, dev);
+        fz_drop_buffer(ctx, buf);
+        pdf_drop_obj(ctx, res);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+    return xobj;
+}
+
+// a dict of the page's own, so adding to it doesn't change other pages that
+// share (or inherit) the original
+static pdf_obj* OwnPageDict(fz_context* ctx, pdf_document* doc, pdf_obj* parent, pdf_obj* key, pdf_obj* orig) {
+    pdf_obj* d = orig ? pdf_copy_dict(ctx, orig) : pdf_new_dict(ctx, doc, 1);
+    pdf_dict_put_drop(ctx, parent, key, d);
+    return d;
+}
+
+// adds xobj to the page's resources under a name not taken yet; returns it
+static TempStr PutPageMarkXObject(fz_context* ctx, pdf_document* doc, pdf_obj* page, pdf_obj* xobj, bool* ownRes) {
+    pdf_obj* res = pdf_dict_get(ctx, page, PDF_NAME(Resources));
+    if (!*ownRes) {
+        res =
+            OwnPageDict(ctx, doc, page, PDF_NAME(Resources), pdf_dict_get_inheritable(ctx, page, PDF_NAME(Resources)));
+        pdf_obj* xobjs = pdf_dict_get(ctx, res, PDF_NAME(XObject));
+        OwnPageDict(ctx, doc, res, PDF_NAME(XObject), xobjs);
+        *ownRes = true;
+    }
+    pdf_obj* xobjs = pdf_dict_get(ctx, res, PDF_NAME(XObject));
+    TempStr name;
+    for (int i = 0;; i++) {
+        name = fmt("%s%d", StrL(kPageMarkXObjPrefix), i);
+        if (!pdf_dict_gets(ctx, xobjs, CStrTemp(name))) {
+            break;
+        }
+    }
+    pdf_dict_puts(ctx, xobjs, CStrTemp(name), xobj);
+    return name;
+}
+
+static void PushPageStream(fz_context* ctx, pdf_document* doc, pdf_obj* arr, fz_buffer* buf) {
+    pdf_array_push_drop(ctx, arr, pdf_add_stream(ctx, doc, buf, nullptr, 0));
+}
+
+// puts under before the page's content and over after it. The original goes
+// in q / Q, so a graphics state it leaves changed can't move the over marks
+static void WrapPageContents(fz_context* ctx, pdf_document* doc, pdf_obj* page, fz_buffer* under, fz_buffer* over) {
+    pdf_obj* old = pdf_dict_get(ctx, page, PDF_NAME(Contents));
+    pdf_obj* arr = pdf_new_array(ctx, doc, 4);
+    fz_buffer* q = nullptr;
+    fz_buffer* closeQ = nullptr;
+    fz_var(q);
+    fz_var(closeQ);
+    fz_try(ctx) {
+        if (under->len > 0) {
+            PushPageStream(ctx, doc, arr, under);
+        }
+        if (over->len > 0) {
+            q = fz_new_buffer_from_copied_data(ctx, (const u8*)"q\n", 2);
+            PushPageStream(ctx, doc, arr, q);
+            closeQ = fz_new_buffer_from_copied_data(ctx, (const u8*)"Q\n", 2);
+            fz_append_buffer(ctx, closeQ, over);
+        }
+        if (pdf_is_array(ctx, old)) {
+            int n = pdf_array_len(ctx, old);
+            for (int i = 0; i < n; i++) {
+                pdf_array_push(ctx, arr, pdf_array_get(ctx, old, i));
+            }
+        } else if (old) {
+            pdf_array_push(ctx, arr, old);
+        }
+        if (closeQ) {
+            PushPageStream(ctx, doc, arr, closeQ);
+        }
+        pdf_dict_put(ctx, page, PDF_NAME(Contents), arr);
+    }
+    fz_always(ctx) {
+        fz_drop_buffer(ctx, closeQ);
+        fz_drop_buffer(ctx, q);
+        pdf_drop_obj(ctx, arr);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
+static const char* PageMarkArtifactSubtype(const PdfPageMark& mark) {
+    if (len(mark.imagePath) > 0 || mark.anchor == PdfMarkAnchor::Center || mark.layer == PdfMarkLayer::Behind) {
+        return "Watermark";
+    }
+    return (int)mark.anchor < 3 ? "Header" : "Footer";
+}
+
+// all marks on the page with 0-based index pageIdx, the idx-th of nMarked.
+// images[i] is the loaded image of marks[i], if it has one. Throws
+static void AddMarksToPdfPage(fz_context* ctx, pdf_document* doc, int pageIdx, const PdfPageMarks& m, fz_image** images,
+                              int idx, int nMarked) {
+    pdf_obj* page = pdf_lookup_page_obj(ctx, doc, pageIdx);
+    fz_rect box;
+    fz_matrix ctm;
+    pdf_page_obj_transform(ctx, page, &box, &ctm);
+    fz_rect view = fz_transform_rect(box, ctm);
+
+    fz_buffer* under = fz_new_buffer(ctx, 256);
+    fz_buffer* over = nullptr;
+    fz_display_list* list = nullptr;
+    pdf_obj* xobj = nullptr;
+    bool ownRes = false;
+    fz_var(over);
+    fz_var(list);
+    fz_var(xobj);
+    fz_try(ctx) {
+        over = fz_new_buffer(ctx, 256);
+        for (int i = 0; i < len(m.marks); i++) {
+            const PdfPageMark& mark = m.marks[i];
+            if (images[i]) {
+                list = NewPageMarkImageList(ctx, images[i], (view.x1 - view.x0) * mark.imageScale);
+            } else {
+                TempStr text = ExpandPageMarkVarsTemp(mark.text, m, idx, nMarked);
+                Str trimmed = text;
+                str::TrimWSInPlace(trimmed, str::TrimOpt::Both);
+                if (len(trimmed) == 0) {
+                    continue;
+                }
+                list = NewPageMarkTextList(ctx, mark, text);
+            }
+            fz_rect bounds = PageMarkInkBounds(ctx, list);
+            if (fz_is_empty_rect(bounds)) {
+                fz_drop_display_list(ctx, list);
+                list = nullptr;
+                continue;
+            }
+            fz_matrix place = PageMarkPlacement(bounds, view, mark);
+            xobj = NewPageMarkXObject(ctx, doc, list, place, ctm, box, limitValue(mark.opacity, 0.f, 1.f));
+            TempStr name = PutPageMarkXObject(ctx, doc, page, xobj, &ownRes);
+            fz_buffer* dst = mark.layer == PdfMarkLayer::Behind ? under : over;
+            fz_append_printf(ctx, dst, "/Artifact <</Type /Pagination /Subtype /%s>> BDC\nq /%s Do Q\nEMC\n",
+                             PageMarkArtifactSubtype(mark), CStrTemp(name));
+            pdf_drop_obj(ctx, xobj);
+            xobj = nullptr;
+            fz_drop_display_list(ctx, list);
+            list = nullptr;
+        }
+        if (under->len > 0 || over->len > 0) {
+            WrapPageContents(ctx, doc, page, under, over);
+        }
+    }
+    fz_always(ctx) {
+        pdf_drop_obj(ctx, xobj);
+        fz_drop_display_list(ctx, list);
+        fz_drop_buffer(ctx, over);
+        fz_drop_buffer(ctx, under);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
+// Throws
+static void AddPageMarksToDoc(fz_context* ctx, pdf_document* doc, const PdfPageMarks& m) {
+    int nPages = pdf_count_pages(ctx, doc);
+    Vec<int> pages;
+    for (int pageNo : m.pages) {
+        if (pageNo < 1 || pageNo > nPages) {
+            fz_throw(ctx, FZ_ERROR_ARGUMENT, "no page %d", pageNo);
+        }
+        VecAppend(pages, pageNo);
+    }
+    if (len(pages) == 0) {
+        for (int pageNo = 1; pageNo <= nPages; pageNo++) {
+            VecAppend(pages, pageNo);
+        }
+    }
+
+    // the pdf device reuses fonts / images it embedded before, but an undo
+    // since then may have taken those objects out of the document
+    pdf_drop_resource_tables(ctx, doc);
+    doc->resources.fonts = nullptr;
+    doc->resources.colorspaces = nullptr;
+    doc->resources.images = nullptr;
+
+    // load images first: a bad one fails before any page changes
+    int nMarks = len(m.marks);
+    fz_image** images = AllocArray<fz_image*>(nMarks + 1);
+    fz_try(ctx) {
+        for (int i = 0; i < nMarks; i++) {
+            Str path = m.marks[i].imagePath;
+            if (len(path) > 0) {
+                images[i] = fz_new_image_from_file(ctx, CStrTemp(path));
+            }
+        }
+        for (int i = 0; i < len(pages); i++) {
+            AddMarksToPdfPage(ctx, doc, pages[i] - 1, m, images, i, len(pages));
+        }
+    }
+    fz_always(ctx) {
+        for (int i = 0; i < nMarks; i++) {
+            fz_drop_image(ctx, images[i]);
+        }
+        free(images);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
+// Writes marks into the open document as one undo step. Save writes them to
+// the file. On failure *errOut (temp) has mupdf's reason
+bool EngineMupdfAddPageMarks(EngineBase* engine, const PdfPageMarks& marks, TempStr* errOut) {
+    *errOut = {};
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc) {
+        return false;
+    }
+    auto* ctx = e->Ctx();
+    bool ok = false;
+    {
+        ScopedEngineOperation op(engine, "Add page marks");
+        ScopedRecursiveMutex pagesScope(&e->pagesLock);
+        ScopedMutex renderScope(&e->renderLock);
+        {
+            ScopedRecursiveMutex docScope(&e->docLock);
+            fz_try(ctx) {
+                AddPageMarksToDoc(ctx, e->pdfdoc, marks);
+                ok = true;
+            }
+            fz_catch(ctx) {
+                fz_report_error(ctx);
+                *errOut = str::DupTemp(Str(fz_caught_message(ctx)));
+                logf("EngineMupdfAddPageMarks: failed: '%s'\n", *errOut);
+            }
+        }
+        // a failure part way may have marked some pages already
+        ForEachPageInfo(e, [e](FzPageInfo* pi) {
+            if (!pi) {
+                return;
+            }
+            InvalidateFzPageAfterContentChange(e, pi);
+            e->InvalidateTextForPage(pi->pageNo);
+        });
+    }
+    e->modifiedAnnotations = true;
+    return ok;
+}
+
+// Marks the PDF at srcPath and saves it as destPath (may be srcPath), for
+// batch use: no engine, no UI. On failure *errOut (temp) has the reason
+bool PdfFileAddPageMarks(Str srcPath, Str destPath, const PdfPageMarks& marks, TempStr* errOut, int* nPagesOut) {
+    *errOut = {};
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_DEFAULT);
+    if (!ctx) {
+        *errOut = str::DupTemp(StrL("out of memory"));
+        return false;
+    }
+#if OS_WIN
+    install_load_windows_font_funcs(ctx);
+#elif OS_LINUX
+    install_load_linux_font_funcs(ctx);
+#elif OS_DARWIN
+    install_load_mac_font_funcs(ctx);
+#endif
+    // written next to destPath first: srcPath is read while saving
+    TempStr tmpPath = fmt("%s.marks.tmp", destPath);
+    pdf_document* doc = nullptr;
+    bool ok = false;
+    fz_var(doc);
+    fz_var(ok);
+    fz_try(ctx) {
+        doc = pdf_open_document(ctx, CStrTemp(srcPath));
+        if (pdf_needs_password(ctx, doc) && !pdf_authenticate_password(ctx, doc, "")) {
+            fz_throw(ctx, FZ_ERROR_ARGUMENT, "the PDF is password protected");
+        }
+        AddPageMarksToDoc(ctx, doc, marks);
+        if (nPagesOut) {
+            *nPagesOut = pdf_count_pages(ctx, doc);
+        }
+        pdf_write_options opts = gPdfDefaultWriteOptions;
+        opts.do_compress = 1;
+        pdf_save_document(ctx, doc, CStrTemp(tmpPath), &opts);
+        ok = true;
+    }
+    fz_always(ctx) {
+        pdf_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        *errOut = str::DupTemp(Str(fz_caught_message(ctx)));
+        logf("PdfFileAddPageMarks: '%s' failed: '%s'\n", srcPath, *errOut);
+    }
+    fz_drop_context(ctx);
+    if (ok && !file::Copy(destPath, tmpPath, false)) {
+        *errOut = fmt("can't write '%s'", destPath);
+        ok = false;
+    }
+    file::Delete(tmpPath);
+    return ok;
+}
+
+//--- batch tools: compress, OCR
+
+// a context for a batch tool, with system and built-in fonts. Null when out
+// of memory
+static fz_context* NewBatchCtx() {
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_DEFAULT);
+    if (!ctx) {
+        return nullptr;
+    }
+#if OS_WIN
+    install_load_windows_font_funcs(ctx);
+#elif OS_LINUX
+    install_load_linux_font_funcs(ctx);
+#elif OS_DARWIN
+    install_load_mac_font_funcs(ctx);
+#endif
+    InstallEmbeddedFontLoader();
+    return ctx;
+}
+
+// Throws
+static pdf_document* OpenBatchPdf(fz_context* ctx, Str path) {
+    pdf_document* doc = pdf_open_document(ctx, CStrTemp(path));
+    if (pdf_needs_password(ctx, doc) && !pdf_authenticate_password(ctx, doc, "")) {
+        pdf_drop_document(ctx, doc);
+        fz_throw(ctx, FZ_ERROR_ARGUMENT, "the PDF is password protected");
+    }
+    return doc;
+}
+
+// images up to this % of the target resolution are left at their size
+constexpr int kSubsampleThresholdPct = 150;
+
+// Writes srcPath smaller to destPath: unused and duplicate objects dropped,
+// streams and fonts deflated, object streams, and images above imageDpi
+// resampled, lossy ones re-encoded as JPEG (each only when that is smaller)
+bool PdfFileCompress(Str srcPath, Str destPath, const PdfCompressArgs& args, TempStr* errOut) {
+    *errOut = {};
+    fz_context* ctx = NewBatchCtx();
+    if (!ctx) {
+        *errOut = str::DupTemp(StrL("out of memory"));
+        return false;
+    }
+    char* quality = CStrTemp(fmt("%d", limitValue(args.jpegQuality, 10, 100)));
+    int dpi = std::max(args.imageDpi, 36);
+    int threshold = dpi * kSubsampleThresholdPct / 100;
+    pdf_document* doc = nullptr;
+    bool ok = false;
+    fz_var(doc);
+    fz_var(ok);
+    fz_try(ctx) {
+        doc = OpenBatchPdf(ctx, srcPath);
+        if (args.images) {
+            pdf_image_rewriter_options o{};
+            o.color_lossless_image_subsample_method = FZ_SUBSAMPLE_BICUBIC;
+            o.color_lossy_image_subsample_method = FZ_SUBSAMPLE_BICUBIC;
+            o.color_lossless_image_subsample_threshold = threshold;
+            o.color_lossless_image_subsample_to = dpi;
+            o.color_lossy_image_subsample_threshold = threshold;
+            o.color_lossy_image_subsample_to = dpi;
+            o.color_lossless_image_recompress_method = FZ_RECOMPRESS_SAME;
+            o.color_lossy_image_recompress_method = FZ_RECOMPRESS_JPEG;
+            o.color_lossy_image_recompress_quality = quality;
+            o.gray_lossless_image_subsample_method = FZ_SUBSAMPLE_BICUBIC;
+            o.gray_lossy_image_subsample_method = FZ_SUBSAMPLE_BICUBIC;
+            o.gray_lossless_image_subsample_threshold = threshold;
+            o.gray_lossless_image_subsample_to = dpi;
+            o.gray_lossy_image_subsample_threshold = threshold;
+            o.gray_lossy_image_subsample_to = dpi;
+            o.gray_lossless_image_recompress_method = FZ_RECOMPRESS_SAME;
+            o.gray_lossy_image_recompress_method = FZ_RECOMPRESS_JPEG;
+            o.gray_lossy_image_recompress_quality = quality;
+            o.bitonal_image_recompress_method = FZ_RECOMPRESS_NEVER;
+            o.recompress_when = FZ_RECOMPRESS_WHEN_SMALLER;
+            pdf_rewrite_images(ctx, doc, &o);
+        }
+        pdf_write_options opts = gPdfDefaultWriteOptions;
+        opts.do_garbage = 3;
+        opts.do_compress = 1;
+        opts.do_compress_images = 1;
+        opts.do_compress_fonts = 1;
+        opts.do_use_objstms = 1;
+        pdf_save_document(ctx, doc, CStrTemp(destPath), &opts);
+        ok = true;
+    }
+    fz_always(ctx) {
+        pdf_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        *errOut = str::DupTemp(Str(fz_caught_message(ctx)));
+        logf("PdfFileCompress: '%s' failed: '%s'\n", srcPath, *errOut);
+    }
+    fz_drop_context(ctx);
+    return ok;
+}
+
+// a word the OCR device found: chars[start .. start + n), box in its pixmap
+struct OcrWord {
+    int start = 0;
+    int n = 0;
+    fz_rect box = fz_empty_rect;
+};
+
+// takes the words the OCR device sends as text, one fill_text per word
+struct OcrCollectDevice {
+    fz_device super;
+    Vec<int>* chars;
+    Vec<OcrWord>* words;
+};
+
+static void OcrCollectFillText(fz_context*, fz_device* dev, const fz_text* text, fz_matrix ctm, fz_colorspace*,
+                               const float*, float, fz_color_params) {
+    auto* d = (OcrCollectDevice*)dev;
+    OcrWord w;
+    w.start = len(*d->chars);
+    for (fz_text_span* span = text->head; span; span = span->next) {
+        // each char is at its box's top left, in Courier at 10/6 of the box
+        float dx = span->trm.a * 0.6f;
+        float dy = span->trm.d * 0.6f;
+        for (int i = 0; i < span->len; i++) {
+            const fz_text_item& it = span->items[i];
+            if (it.ucs <= 0) {
+                continue;
+            }
+            fz_rect r = fz_transform_rect(fz_make_rect(it.x, it.y, it.x + dx, it.y + dy), ctm);
+            w.box = fz_union_rect(w.box, r);
+            VecAppend(*d->chars, it.ucs);
+            w.n++;
+        }
+    }
+    if (w.n > 0) {
+        VecAppend(*d->words, w);
+    }
+}
+
+static int OcrProgress(fz_context*, void* arg, int) {
+    auto* a = (const PdfOcrArgs*)arg;
+    return (a->cancel && AtomicBoolGet(a->cancel)) ? 1 : 0;
+}
+
+static bool IsRtlChar(int c) {
+    int cls = ucdn_get_bidi_class((uint32_t)c);
+    return cls == UCDN_BIDI_CLASS_R || cls == UCDN_BIDI_CLASS_AL;
+}
+
+// Throws
+static bool PdfPageHasText(fz_context* ctx, fz_page* page) {
+    fz_stext_page* st = fz_new_stext_page_from_page(ctx, page, nullptr);
+    bool res = false;
+    for (fz_stext_block* b = st->first_block; b && !res; b = b->next) {
+        if (b->type != FZ_STEXT_BLOCK_TEXT) {
+            continue;
+        }
+        for (fz_stext_line* l = b->u.t.first_line; l && !res; l = l->next) {
+            for (fz_stext_char* c = l->first_char; c; c = c->next) {
+                if (c->c > ' ') {
+                    res = true;
+                    break;
+                }
+            }
+        }
+    }
+    fz_drop_stext_page(ctx, st);
+    return res;
+}
+
+// baseline of the invisible text, up from the bottom of a word's box
+constexpr float kOcrDescent = 0.2f;
+
+// a space between words, as wide as the gap, so extraction keeps it
+constexpr float kOcrMinSpace = 0.2f;
+
+// char c as a glyph dx wide at x on baseline, dy tall. Throws
+static void ShowOcrGlyph(fz_context* ctx, fz_text* text, fz_font* font, int c, float x, float dx, float baseline,
+                         float dy) {
+    fz_font* f = font;
+    int gid = fz_encode_character_with_fallback(ctx, font, c, 0, 0, &f);
+    // the pdf device can't write a substitute font
+    if (!f || fz_font_flags(f)->ft_substitute || !pdf_font_writing_supported(ctx, f)) {
+        f = font;
+        gid = fz_encode_character(ctx, font, c);
+    }
+    float adv = fz_advance_glyph(ctx, f, gid, 0);
+    fz_matrix trm = {adv > 0 ? dx / adv : dy, 0, 0, -dy, x, baseline};
+    fz_show_glyph(ctx, text, f, trm, gid, c, 0, 0, FZ_BIDI_NEUTRAL, FZ_LANG_UNSET);
+}
+
+static bool IsRtlOcrWord(const Vec<int>& chars, const OcrWord& w) {
+    for (int i = 0; i < w.n; i++) {
+        if (IsRtlChar(chars[w.start + i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The words of one line (indexes into words, sorted here) as glyphs spread
+// over their boxes, left to right with spaces between, on one baseline. A
+// right-to-left word is in visual order, as most PDFs have it: text extraction
+// turns the line back to logical order. Throws
+static void ShowOcrLine(fz_context* ctx, fz_text* text, fz_font* font, const Vec<int>& chars, const Vec<OcrWord>& words,
+                        Vec<int>& line, fz_matrix toView) {
+    auto boxOf = [&](int idx) { return fz_transform_rect(words[idx].box, toView); };
+    // left to right
+    for (int i = 1; i < len(line); i++) {
+        for (int j = i; j > 0 && boxOf(line[j]).x0 < boxOf(line[j - 1]).x0; j--) {
+            std::swap(line.els[j], line.els[j - 1]);
+        }
+    }
+    fz_rect lineBox = fz_empty_rect;
+    for (int idx : line) {
+        lineBox = fz_union_rect(lineBox, boxOf(idx));
+    }
+    float dy = lineBox.y1 - lineBox.y0;
+    float baseline = lineBox.y1 - (dy * kOcrDescent);
+
+    for (int k = 0; k < len(line); k++) {
+        const OcrWord& w = words[line[k]];
+        fz_rect box = boxOf(line[k]);
+        bool rtl = IsRtlOcrWord(chars, w);
+        float step = (box.x1 - box.x0) / (float)w.n;
+        // a right-to-left word's last char is leftmost
+        for (int j = 0; j < w.n; j++) {
+            int i = rtl ? w.n - 1 - j : j;
+            ShowOcrGlyph(ctx, text, font, chars[w.start + i], box.x0 + (float)j * step, step, baseline, dy);
+        }
+        if (k + 1 < len(line)) {
+            float gap = boxOf(line[k + 1]).x0 - box.x1;
+            ShowOcrGlyph(ctx, text, font, ' ', box.x1, std::max(gap, dy * kOcrMinSpace), baseline, dy);
+        }
+    }
+}
+
+// The words as text in view space (toView maps the pixmap to it), line by
+// line. Words come in reading order; a word that doesn't share
+// half its height with the line so far starts a new line. Throws
+static fz_text* NewOcrText(fz_context* ctx, fz_font* font, const Vec<int>& chars, const Vec<OcrWord>& words,
+                           fz_matrix toView) {
+    fz_text* text = fz_new_text(ctx);
+    Vec<int> line;
+    fz_try(ctx) {
+        fz_rect lineBox = fz_empty_rect;
+        for (int i = 0; i < len(words); i++) {
+            fz_rect box = fz_transform_rect(words[i].box, toView);
+            float dy = box.y1 - box.y0;
+            if (box.x1 <= box.x0 || dy <= 0) {
+                continue;
+            }
+            if (len(line) > 0) {
+                float overlap = std::min(box.y1, lineBox.y1) - std::max(box.y0, lineBox.y0);
+                float minDy = std::min(dy, lineBox.y1 - lineBox.y0);
+                if (overlap < minDy / 2) {
+                    ShowOcrLine(ctx, text, font, chars, words, line, toView);
+                    VecReset(line);
+                    lineBox = fz_empty_rect;
+                }
+            }
+            VecAppend(line, i);
+            lineBox = fz_union_rect(lineBox, box);
+        }
+        if (len(line) > 0) {
+            ShowOcrLine(ctx, text, font, chars, words, line, toView);
+        }
+    }
+    fz_catch(ctx) {
+        fz_drop_text(ctx, text);
+        fz_rethrow(ctx);
+    }
+    return text;
+}
+
+// the words tesseract finds in page drawn at dpi, in the drawing's space. Throws
+static void OcrPageAt(fz_context* ctx, fz_page* page, int dpi, const PdfOcrArgs& a, Vec<int>& chars,
+                      Vec<OcrWord>& words) {
+    float scale = (float)dpi / 72.f;
+    fz_matrix ctm = fz_scale(scale, scale);
+    OcrCollectDevice* collect = nullptr;
+    fz_device* ocr = nullptr;
+    fz_var(collect);
+    fz_var(ocr);
+    fz_try(ctx) {
+        collect = fz_new_derived_device(ctx, OcrCollectDevice);
+        collect->super.fill_text = OcrCollectFillText;
+        collect->chars = &chars;
+        collect->words = &words;
+        const char* lang = len(a.language) > 0 ? CStrTemp(a.language) : "eng";
+        ocr = fz_new_ocr_device(ctx, &collect->super, ctm, fz_bound_page(ctx, page), 0, lang, CStrTemp(a.dataDir),
+                                OcrProgress, (void*)&a);
+        fz_run_page(ctx, page, ocr, ctm, nullptr);
+        fz_close_device(ctx, ocr);
+        if (a.cancel && AtomicBoolGet(a.cancel)) {
+            fz_throw(ctx, FZ_ERROR_ABORT, "cancelled");
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_device(ctx, ocr);
+        fz_drop_device(ctx, (fz_device*)collect);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
+// tesseract skips whole lines of text drawn big (e.g. 14pt Persian at 300 dpi)
+// and misreads small text drawn small, so a page is read at both and the
+// reading with more chars wins
+constexpr int kOcrLowDpi = 100;
+
+// Recognizes the text of page pageIdx and puts it over the page, invisible.
+// Returns false for a page left alone. Throws
+static bool OcrPdfPage(fz_context* ctx, pdf_document* doc, int pageIdx, const PdfOcrArgs& a, fz_font* font) {
+    fz_page* page = fz_load_page(ctx, &doc->super, pageIdx);
+    int dpi = limitValue(a.dpi, 72, 600);
+    Vec<int> chars;
+    Vec<OcrWord> words;
+    Vec<int> lowChars;
+    Vec<OcrWord> lowWords;
+    fz_text* text = nullptr;
+    fz_display_list* list = nullptr;
+    fz_device* listDev = nullptr;
+    pdf_obj* xobj = nullptr;
+    fz_buffer* under = nullptr;
+    fz_buffer* over = nullptr;
+    bool res = false;
+    fz_var(text);
+    fz_var(list);
+    fz_var(listDev);
+    fz_var(xobj);
+    fz_var(under);
+    fz_var(over);
+    fz_var(res);
+    fz_var(dpi);
+    fz_try(ctx) {
+        if (!a.skipPagesWithText || !PdfPageHasText(ctx, page)) {
+            OcrPageAt(ctx, page, dpi, a, chars, words);
+            if (dpi > kOcrLowDpi) {
+                OcrPageAt(ctx, page, kOcrLowDpi, a, lowChars, lowWords);
+            }
+            if (len(lowChars) > len(chars)) {
+                chars = lowChars;
+                words = lowWords;
+                dpi = kOcrLowDpi;
+            }
+        }
+        if (len(words) > 0) {
+            float scale = (float)dpi / 72.f;
+            text = NewOcrText(ctx, font, chars, words, fz_scale(1 / scale, 1 / scale));
+            pdf_obj* pageObj = pdf_lookup_page_obj(ctx, doc, pageIdx);
+            fz_rect box;
+            fz_matrix pageCtm;
+            pdf_page_obj_transform(ctx, pageObj, &box, &pageCtm);
+            list = fz_new_display_list(ctx, fz_transform_rect(box, pageCtm));
+            listDev = fz_new_list_device(ctx, list);
+            fz_ignore_text(ctx, listDev, text, fz_identity);
+            fz_close_device(ctx, listDev);
+            xobj = NewPageMarkXObject(ctx, doc, list, fz_identity, pageCtm, box, 1);
+            bool ownRes = false;
+            TempStr name = PutPageMarkXObject(ctx, doc, pageObj, xobj, &ownRes);
+            under = fz_new_buffer(ctx, 16);
+            over = fz_new_buffer(ctx, 64);
+            fz_append_printf(ctx, over, "q /%s Do Q\n", CStrTemp(name));
+            WrapPageContents(ctx, doc, pageObj, under, over);
+            res = true;
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_buffer(ctx, over);
+        fz_drop_buffer(ctx, under);
+        pdf_drop_obj(ctx, xobj);
+        fz_drop_device(ctx, listDev);
+        fz_drop_display_list(ctx, list);
+        fz_drop_text(ctx, text);
+        fz_drop_page(ctx, page);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+    return res;
+}
+
+// Writes srcPath to destPath with an invisible text layer from OCR on the
+// pages that have no text, so they can be searched and copied from.
+// *nOcrPagesOut: how many pages got one
+bool PdfFileOcr(Str srcPath, Str destPath, const PdfOcrArgs& args, TempStr* errOut, int* nOcrPagesOut) {
+    *errOut = {};
+    *nOcrPagesOut = 0;
+    fz_context* ctx = NewBatchCtx();
+    if (!ctx) {
+        *errOut = str::DupTemp(StrL("out of memory"));
+        return false;
+    }
+    pdf_document* doc = nullptr;
+    fz_font* font = nullptr;
+    bool ok = false;
+    fz_var(doc);
+    fz_var(font);
+    fz_var(ok);
+    fz_try(ctx) {
+        doc = OpenBatchPdf(ctx, srcPath);
+        // Latin and Arabic script; others come from fallback fonts
+        int size = 0;
+        const unsigned char* data = fz_lookup_builtin_font(ctx, "Vazirmatn", 0, 0, &size);
+        if (data) {
+            font = fz_new_font_from_memory(ctx, nullptr, data, size, 0, 0);
+        } else {
+            font = fz_new_base14_font(ctx, "Helvetica");
+        }
+        int nPages = pdf_count_pages(ctx, doc);
+        for (int i = 0; i < nPages; i++) {
+            args.onPage.Call(i);
+            if (OcrPdfPage(ctx, doc, i, args, font)) {
+                (*nOcrPagesOut)++;
+            }
+        }
+        pdf_write_options opts = gPdfDefaultWriteOptions;
+        opts.do_compress = 1;
+        opts.do_compress_fonts = 1;
+        pdf_save_document(ctx, doc, CStrTemp(destPath), &opts);
+        ok = true;
+    }
+    fz_always(ctx) {
+        fz_drop_font(ctx, font);
+        pdf_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        *errOut = str::DupTemp(Str(fz_caught_message(ctx)));
+        logf("PdfFileOcr: '%s' failed: '%s'\n", srcPath, *errOut);
+    }
+    fz_drop_context(ctx);
+    return ok;
+}
+
 //--- Undo / redo, on top of MuPDF's journal (see pdf_enable_journal)
 
 // Where we are in the undo history: 0 is the document as it was loaded,
@@ -10702,6 +12006,382 @@ bool EngineMupdfMergePdfs(const Vec<PdfMergeSource>& srcs, const Vec<PdfMergePag
     return ok;
 }
 
+//--- page structure edits (rotate, crop, insert, split)
+//
+// An edit runs on a copy of the document in memory, unsaved changes included,
+// and yields a new engine for that copy. The tab swaps to it and it stays
+// unsaved until Save / Save As (see EngineMupdf::pagesEdited):
+//
+//   live doc --snapshot--> bytes --edit--> bytes --load--> new engine (unsaved)
+
+// what opens the document's encryption again: its raw key, "" if not encrypted
+static TempStr RawKeyPasswordTemp(EngineMupdf* e) {
+    ScopedRecursiveMutex scope(&e->docLock);
+    u8* key = e->pdfdoc ? pdf_crypt_key(e->Ctx(), e->pdfdoc->crypt) : nullptr;
+    if (!key) {
+        return str::DupTemp(StrL(""));
+    }
+    return fmt("%s%s", StrL(PDF_RAW_KEY_PASSWORD_PREFIX), str::MemToHexTemp(Str((char*)key, kPdfCryptKeyLen)));
+}
+
+// the whole document written to memory; caller frees. Throws
+static Str WritePdfToMemory(fz_context* ctx, pdf_document* doc, int garbage) {
+    pdf_write_options opts = gPdfDefaultWriteOptions;
+    opts.do_compress = 1;
+    opts.do_garbage = garbage;
+    fz_buffer* buf = nullptr;
+    fz_output* out = nullptr;
+    Str res;
+    fz_var(buf);
+    fz_var(out);
+    fz_try(ctx) {
+        buf = fz_new_buffer(ctx, 64 * 1024);
+        out = fz_new_output_with_buffer(ctx, buf);
+        pdf_write_document(ctx, doc, out, &opts);
+        fz_close_output(ctx, out);
+        u8* data = nullptr;
+        size_t n = fz_buffer_storage(ctx, buf, &data);
+        if (n == 0 || n > (size_t)INT_MAX) {
+            fz_throw(ctx, FZ_ERROR_LIMIT, "document too large");
+        }
+        res = str::Dup(Str((char*)data, (int)n));
+    }
+    fz_always(ctx) {
+        fz_drop_output(ctx, out);
+        fz_drop_buffer(ctx, buf);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+    return res;
+}
+
+// the document as it is now, unsaved changes included; caller frees
+Str EngineMupdfSnapshot(EngineBase* engine) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc) {
+        return {};
+    }
+    auto* ctx = e->Ctx();
+    ScopedRecursiveMutex scope(&e->docLock);
+    Str res;
+    fz_var(res);
+    fz_try(ctx) {
+        res = WritePdfToMemory(ctx, e->pdfdoc, 0);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        logf("EngineMupdfSnapshot: failed: '%s'\n", Str(fz_caught_message(ctx)));
+    }
+    return res;
+}
+
+// an unsaved engine for bytes, a snapshot of `like` or an edit of one
+EngineBase* EngineMupdfNewEdited(EngineBase* like, Str bytes) {
+    EngineMupdf* src = AsEngineMupdf(like);
+    if (!src || !src->pdfdoc || len(bytes) == 0) {
+        return nullptr;
+    }
+    u8 cryptKey[kPdfCryptKeyLen]{};
+    bool hasKey = false;
+    {
+        ScopedRecursiveMutex scope(&src->docLock);
+        u8* key = pdf_crypt_key(src->Ctx(), src->pdfdoc->crypt);
+        if (key) {
+            memcpy(cryptKey, key, sizeof(cryptKey));
+            hasKey = true;
+        }
+    }
+    PasswordCloner cloner(cryptKey);
+    auto* res = (EngineMupdf*)CreateEngineMupdfFromData(bytes, src->FilePath(), hasKey ? &cloner : nullptr);
+    if (!res) {
+        return nullptr;
+    }
+    res->SetFilePath(src->FilePath());
+    res->pagesEdited = true;
+    res->modifiedAnnotations = true;
+    // never matches a position in the journal: the file on disk is not this
+    res->savedUndoPos = -1;
+    return res;
+}
+
+// throws if it can't be opened
+static pdf_document* OpenPdfFromBytes(fz_context* ctx, Str bytes, Str password) {
+    fz_buffer* buf = fz_new_buffer_from_shared_data(ctx, (const u8*)bytes.s, (size_t)len(bytes));
+    fz_stream* stm = nullptr;
+    pdf_document* doc = nullptr;
+    fz_var(stm);
+    fz_var(doc);
+    fz_try(ctx) {
+        stm = fz_open_buffer(ctx, buf);
+        doc = pdf_open_document_with_stream(ctx, stm);
+        if (pdf_needs_password(ctx, doc) && !pdf_authenticate_password(ctx, doc, CStrTemp(password))) {
+            fz_throw(ctx, FZ_ERROR_ARGUMENT, "the PDF is password protected");
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_stream(ctx, stm);
+        fz_drop_buffer(ctx, buf);
+    }
+    fz_catch(ctx) {
+        pdf_drop_document(ctx, doc);
+        fz_rethrow(ctx);
+    }
+    return doc;
+}
+
+// a page's visible box, as it is shown (rotated, origin top-left), in points
+static fz_rect PdfPageViewBox(fz_context* ctx, pdf_obj* page, fz_matrix* ctmOut) {
+    fz_rect box;
+    pdf_page_obj_transform(ctx, page, &box, ctmOut);
+    return fz_transform_rect(box, *ctmOut);
+}
+
+// margins: left, top, right, bottom in points, of the page as it is shown
+static void CropPdfPage(fz_context* ctx, pdf_document* doc, int pageIdx, const float* margins) {
+    pdf_obj* page = pdf_lookup_page_obj(ctx, doc, pageIdx);
+    fz_matrix ctm;
+    fz_rect view = PdfPageViewBox(ctx, page, &ctm);
+    view.x0 += margins[0];
+    view.y0 += margins[1];
+    view.x1 -= margins[2];
+    view.y1 -= margins[3];
+    if (view.x1 - view.x0 < 1 || view.y1 - view.y0 < 1) {
+        fz_throw(ctx, FZ_ERROR_ARGUMENT, "the margins are larger than page %d", pageIdx + 1);
+    }
+    fz_rect crop = fz_transform_rect(view, fz_invert_matrix(ctm));
+    fz_rect media = pdf_to_rect(ctx, pdf_dict_get_inheritable(ctx, page, PDF_NAME(MediaBox)));
+    crop = fz_intersect_rect(crop, media);
+    pdf_dict_put_rect(ctx, page, PDF_NAME(CropBox), crop);
+}
+
+// the whole paper again: a CropBox inherited from the page tree is overridden
+static void UncropPdfPage(fz_context* ctx, pdf_document* doc, int pageIdx) {
+    pdf_obj* page = pdf_lookup_page_obj(ctx, doc, pageIdx);
+    fz_rect media = pdf_to_rect(ctx, pdf_dict_get_inheritable(ctx, page, PDF_NAME(MediaBox)));
+    pdf_dict_put_rect(ctx, page, PDF_NAME(CropBox), media);
+}
+
+// count blank pages at index `at`, the size and orientation of page likeIdx
+static void InsertBlankPdfPages(fz_context* ctx, pdf_document* doc, int at, int count, int likeIdx) {
+    pdf_obj* like = pdf_lookup_page_obj(ctx, doc, likeIdx);
+    fz_rect box;
+    fz_matrix ctm;
+    pdf_page_obj_transform(ctx, like, &box, &ctm);
+    fz_rect media = fz_make_rect(0, 0, box.x1 - box.x0, box.y1 - box.y0);
+    int rotate = pdf_to_int(ctx, pdf_dict_get_inheritable(ctx, like, PDF_NAME(Rotate)));
+    for (int i = 0; i < count; i++) {
+        pdf_obj* page = pdf_add_page(ctx, doc, media, rotate, nullptr, nullptr);
+        fz_try(ctx) {
+            pdf_insert_page(ctx, doc, at + i, page);
+        }
+        fz_always(ctx) {
+            pdf_drop_obj(ctx, page);
+        }
+        fz_catch(ctx) {
+            fz_rethrow(ctx);
+        }
+    }
+}
+
+// pages (1-based, all if empty) of the PDF at srcPath, at index `at`. Their
+// annotations and form fields are flattened, as Merge PDF does
+static void InsertPdfPagesFromFile(fz_context* ctx, pdf_document* doc, int at, Str srcPath, const Vec<int>& pages) {
+    pdf_document* src = nullptr;
+    pdf_graft_map* map = nullptr;
+    fz_var(src);
+    fz_var(map);
+    fz_try(ctx) {
+        src = pdf_open_document(ctx, CStrTemp(srcPath));
+        if (pdf_needs_password(ctx, src) && !pdf_authenticate_password(ctx, src, "")) {
+            fz_throw(ctx, FZ_ERROR_ARGUMENT, "the PDF is password protected");
+        }
+        pdf_bake_document(ctx, src, 1, 1);
+        int nSrc = pdf_count_pages(ctx, src);
+        map = pdf_new_graft_map(ctx, doc);
+        int n = len(pages) > 0 ? len(pages) : nSrc;
+        for (int i = 0; i < n; i++) {
+            int pageNo = len(pages) > 0 ? pages[i] : i + 1;
+            if (pageNo < 1 || pageNo > nSrc) {
+                fz_throw(ctx, FZ_ERROR_ARGUMENT, "no page %d", pageNo);
+            }
+            pdf_graft_mapped_page(ctx, map, at + i, src, pageNo - 1);
+        }
+    }
+    fz_always(ctx) {
+        pdf_drop_graft_map(ctx, map);
+        pdf_drop_document(ctx, src);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
+static void ApplyPageEdit(fz_context* ctx, pdf_document* doc, const PdfPageEdit& edit) {
+    int nPages = pdf_count_pages(ctx, doc);
+    for (int pageNo : edit.pages) {
+        if (pageNo < 1 || pageNo > nPages) {
+            fz_throw(ctx, FZ_ERROR_ARGUMENT, "no page %d", pageNo);
+        }
+    }
+    bool insert = edit.kind == PdfPageEditKind::InsertBlank || edit.kind == PdfPageEditKind::InsertFile;
+    if (insert && (edit.at < 0 || edit.at > nPages)) {
+        fz_throw(ctx, FZ_ERROR_ARGUMENT, "no page %d", edit.at);
+    }
+    pdf_obj* root = pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root));
+    bool hadLabels = pdf_dict_get(ctx, root, PDF_NAME(PageLabels)) != nullptr;
+    switch (edit.kind) {
+        case PdfPageEditKind::Rotate:
+            for (int pageNo : edit.pages) {
+                RotatePdfPage(ctx, doc, pageNo - 1, edit.degrees);
+            }
+            break;
+        case PdfPageEditKind::Crop:
+            for (int pageNo : edit.pages) {
+                CropPdfPage(ctx, doc, pageNo - 1, edit.margins);
+            }
+            break;
+        case PdfPageEditKind::Uncrop:
+            for (int pageNo : edit.pages) {
+                UncropPdfPage(ctx, doc, pageNo - 1);
+            }
+            break;
+        case PdfPageEditKind::InsertBlank: {
+            int likeNo = std::clamp(edit.sizeLikePageNo, 1, nPages);
+            InsertBlankPdfPages(ctx, doc, edit.at, edit.count, likeNo - 1);
+            break;
+        }
+        case PdfPageEditKind::InsertFile:
+            InsertPdfPagesFromFile(ctx, doc, edit.at, edit.srcPath, edit.srcPages);
+            break;
+    }
+    // inserting before the first page makes mupdf create page labels
+    if (!hadLabels) {
+        pdf_dict_del(ctx, root, PDF_NAME(PageLabels));
+    }
+}
+
+// a new, unsaved engine for the document with the edit applied; null on
+// failure, with mupdf's reason in *errOut (temp)
+EngineBase* EngineMupdfEditPages(EngineBase* engine, const PdfPageEdit& edit, TempStr* errOut) {
+    *errOut = {};
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc) {
+        return nullptr;
+    }
+    Str bytes = EngineMupdfSnapshot(engine);
+    if (len(bytes) == 0) {
+        *errOut = str::DupTemp(StrL("can't copy the document"));
+        return nullptr;
+    }
+    TempStr password = RawKeyPasswordTemp(e);
+    Str edited;
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_DEFAULT);
+    if (ctx) {
+        pdf_document* doc = nullptr;
+        fz_var(doc);
+        fz_var(edited);
+        fz_try(ctx) {
+            doc = OpenPdfFromBytes(ctx, bytes, password);
+            ApplyPageEdit(ctx, doc, edit);
+            // grafting and re-pointing can leave objects nothing uses
+            edited = WritePdfToMemory(ctx, doc, 1);
+        }
+        fz_always(ctx) {
+            pdf_drop_document(ctx, doc);
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            *errOut = str::DupTemp(Str(fz_caught_message(ctx)));
+            logf("EngineMupdfEditPages: failed: '%s'\n", *errOut);
+        }
+        fz_drop_context(ctx);
+    }
+    str::Free(bytes);
+    if (len(edited) == 0) {
+        return nullptr;
+    }
+    EngineBase* res = EngineMupdfNewEdited(engine, edited);
+    str::Free(edited);
+    if (!res && len(*errOut) == 0) {
+        *errOut = str::DupTemp(StrL("can't open the edited document"));
+    }
+    return res;
+}
+
+// pages (1-based, in order) of a snapshot of `like` to a PDF of their own
+bool EngineMupdfWritePdfPages(EngineBase* like, Str bytes, const Vec<int>& pages, Str destPath) {
+    EngineMupdf* e = AsEngineMupdf(like);
+    if (!e || len(bytes) == 0 || len(pages) == 0 || len(destPath) == 0) {
+        return false;
+    }
+    TempStr password = RawKeyPasswordTemp(e);
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_DEFAULT);
+    if (!ctx) {
+        return false;
+    }
+    Vec<int> order;
+    for (int pageNo : pages) {
+        VecAppend(order, pageNo - 1);
+    }
+    pdf_document* doc = nullptr;
+    bool ok = false;
+    fz_var(doc);
+    fz_var(ok);
+    fz_try(ctx) {
+        doc = OpenPdfFromBytes(ctx, bytes, password);
+        int nPages = pdf_count_pages(ctx, doc);
+        for (int idx : order) {
+            if (idx < 0 || idx >= nPages) {
+                fz_throw(ctx, FZ_ERROR_ARGUMENT, "no page %d", idx + 1);
+            }
+        }
+        // drops the other pages and the bookmarks and links to them
+        pdf_rearrange_pages(ctx, doc, len(order), order.els, PDF_CLEAN_STRUCTURE_KEEP);
+        pdf_write_options opts = gPdfDefaultWriteOptions;
+        opts.do_compress = 1;
+        opts.do_garbage = 3;
+        pdf_save_document(ctx, doc, CStrTemp(destPath), &opts);
+        ok = true;
+    }
+    fz_always(ctx) {
+        pdf_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        logf("EngineMupdfWritePdfPages: saving '%s' failed: '%s'\n", destPath, Str(fz_caught_message(ctx)));
+    }
+    fz_drop_context(ctx);
+    return ok;
+}
+
+// pages in the PDF at path, -1 if it can't be opened without a password
+int EngineMupdfPdfPageCount(Str path) {
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_DEFAULT);
+    if (!ctx) {
+        return -1;
+    }
+    int n = -1;
+    pdf_document* doc = nullptr;
+    fz_var(doc);
+    fz_var(n);
+    fz_try(ctx) {
+        doc = pdf_open_document(ctx, CStrTemp(path));
+        if (!pdf_needs_password(ctx, doc) || pdf_authenticate_password(ctx, doc, "")) {
+            n = pdf_count_pages(ctx, doc);
+        }
+    }
+    fz_always(ctx) {
+        pdf_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_ignore_error(ctx);
+        n = -1;
+    }
+    fz_drop_context(ctx);
+    return n;
+}
+
 // Step one operation back (or forward with redo). Returns false if there was
 // nothing to step to. The wrappers in removedOut are detached from the document
 // already; the caller must take them out of the UI and delete them.
@@ -10760,6 +12440,11 @@ void EngineMupdfRefreshModifiedState(EngineBase* engine) {
         return;
     }
     e->modifiedAnnotations = (pos != e->savedUndoPos);
+}
+
+bool EngineMupdfPagesEdited(EngineBase* engine) {
+    EngineMupdf* epdf = AsEngineMupdf(engine);
+    return epdf && epdf->pagesEdited;
 }
 
 // the mupdf engine also renders epub, mobi, fb2, xps, svg and more; only a real

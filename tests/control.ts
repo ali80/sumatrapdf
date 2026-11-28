@@ -157,6 +157,13 @@ export enum ControlCommand {
   TestEutlUpdate = 146,
   TestFetchRevocation = 147,
   TestSignatureStatus = 148,
+  // [itemNo, labelText]: selects the itemNo-th bookmark (pre-order, 1-based; 0
+  // keeps the selection), commits labelText to an open rename edit and lists
+  // the bookmarks tree
+  TestTocSelect = 149,
+  // [fromNo, toNo, pos, mode]: drags a bookmark in the bookmarks tree; pos 0
+  // before, 1 after, 2 onto, 3 above, 4 below; mode drop / hold / finish / esc / mouse
+  TestTocDrag = 150,
 }
 
 export type ControlArg = number | string | Uint8Array | ControlArg[];

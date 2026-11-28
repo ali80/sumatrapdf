@@ -1023,7 +1023,33 @@ struct TreeView : ControlBase {
         LRESULT result = 0;
     };
 
+    struct EndLabelEditEvent {
+        TreeView* treeView = nullptr;
+        TreeItem treeItem = 0;
+        Str newText;
+    };
+
     using KeyDownHandler = Func1<KeyDownEvent*>;
+    using EndLabelEditHandler = Func1<EndLabelEditEvent*>;
+
+    enum class DropPos {
+        None,
+        Before,
+        After,
+        Onto,
+    };
+
+    // dragging an item: once with no target when it starts, then for each new
+    // target and on the drop. The handler sets allowed
+    struct DragDropEvent {
+        TreeView* treeView = nullptr;
+        TreeItem dragged = 0;
+        TreeItem target = 0;
+        DropPos pos = DropPos::None;
+        bool isDrop = false;
+        bool allowed = false;
+    };
+    using DragDropHandler = Func1<DragDropEvent*>;
     using ClickHandler = Func1<ClickEvent*>;
     using CustomDrawHandler = Func1<CustomDrawEvent*>;
     using GetTooltipHandler = Func1<TreeView::GetTooltipEvent*>;
@@ -1061,6 +1087,11 @@ struct TreeView : ControlBase {
     void SetTreeModel(TreeModel* tm);
     void SetState(TreeItem item, bool enable);
     bool GetState(TreeItem item);
+    HWND EditLabel(TreeItem ti);
+    bool BeginItemDrag(TreeItem ti, bool capture);
+    void UpdateItemDrag(Point pt);
+    void EndItemDrag(bool drop);
+    bool IsDragging() const { return dragItem != 0; }
 
     bool fullRowSelect = false;
     Size idealSize;
@@ -1084,6 +1115,22 @@ struct TreeView : ControlBase {
 
     // for WM_NOITFY with TVN_KEYDOWN
     KeyDownHandler onKeyDown;
+
+    // for WM_NOTIFY with TVN_ENDLABELEDIT, when the edit was accepted
+    EndLabelEditHandler onEndLabelEdit;
+    bool labelEditStarted = false;
+
+    // items can be dragged within the tree when set
+    DragDropHandler onDragDrop;
+    TreeItem dragCandidate = 0;
+    Point dragStartPt;
+    TreeItem dragItem = 0;
+    bool dragCaptured = false;
+    Point dragPt;
+    TreeItem dropTarget = 0;
+    DropPos dropPos = DropPos::None;
+    bool dropAllowed = false;
+    Rect dropMarkRect;
 
     // private
     TVITEMW item{};

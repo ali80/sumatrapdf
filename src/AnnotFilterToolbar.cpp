@@ -586,6 +586,10 @@ static void DeleteFloatSelected(AnnotFilterWindow* w) {
         keepSelected = nullptr;
     }
     for (Annotation* annot : toDelete) {
+        // a locked annotation can't be deleted
+        if (IsLocked(annot)) {
+            continue;
+        }
         DetachAnnotationFromUI(annot);
         DeleteAnnotation(annot);
     }

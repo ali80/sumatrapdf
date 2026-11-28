@@ -98,6 +98,9 @@ WindowTab::~WindowTab() {
     logf("~WindowTab: 0x%p, dm: 0x%p\n", this, AsFixed());
 #if !defined(SUMATRA_NG)
     delete signatures;
+    for (Str& s : pageEditUndo) {
+        str::Free(s);
+    }
 #endif
     // Nothing may point at a tab that is going away.
     ReadAloudForgetTab(this);

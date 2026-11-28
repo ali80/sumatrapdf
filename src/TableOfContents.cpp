@@ -38,6 +38,10 @@
 #include "PageThumbnails.h"
 #include "SidebarPanel.h"
 #include "SignatureUI.h"
+#include "Notifications.h"
+#include "Toolbar.h"
+#include "Selection.h"
+#include "AnnotEditToolbar.h"
 #include "TableOfContents.h"
 #include "TableOfContentsCommon.h"
 #include "MenuDefs.h"
@@ -473,6 +477,8 @@ static void TocCollapseSameLevel(TreeView* tv, TreeItem ti) {
     tv->ResumeRedraw();
 }
 
+static void RemoveTocEditMenuItems(MainWindow* win, HMENU popup);
+
 static void TocContextMenu(ContextMenuEvent* ev) {
     MainWindow* win = FindMainWindowByHwnd(ev->w->hwnd);
     Str filePath = win->ctrl->GetFilePath();
@@ -563,6 +569,7 @@ static void TocContextMenu(ContextMenuEvent* ev) {
         MenuRemove(popup, CmdFavoriteAdd);
         MenuRemove(popup, CmdFavoriteDel);
     }
+    RemoveTocEditMenuItems(win, popup);
     RemoveBadMenuSeparators(popup);
     MarkMenuOwnerDraw(popup);
     uint flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
@@ -610,7 +617,11 @@ static void TocContextMenu(ContextMenuEvent* ev) {
         }
         case CmdOpenAttachment: {
             OpenAttachment(tab, fileName, attachmentNo);
+            break;
         }
+        default:
+            TocBookmarkCommand(win, cmd);
+            break;
     }
 }
 
@@ -1180,6 +1191,659 @@ static LRESULT CALLBACK WndProcTocFilterEdit(HWND hwnd, UINT msg, WPARAM wp, LPA
 }
 
 // The Bookmarks and Thumbnails views; a sidebar panel shows them (SidebarPanel.cpp)
+//--- editing bookmarks (the PDF outline)
+
+// Edits go to the PDF as one undo step each and are saved with Save / Save As.
+// The tree is rebuilt after each; entries are tracked by pdf object number,
+// which survives the edit while TocItems don't.
+
+static EngineBase* TocEditEngine(MainWindow* win) {
+    DisplayModel* dm = win ? win->AsFixed() : nullptr;
+    EngineBase* engine = dm ? dm->GetEngine() : nullptr;
+    if (!engine || !EngineSupportsAnnotations(engine) || !EngineMupdfCanEditOutline(engine)) {
+        return nullptr;
+    }
+    return engine;
+}
+
+struct TocEntries {
+    Vec<TocItem*> items;
+    Vec<int> objs;
+
+    explicit TocEntries(EngineBase* engine) { EngineMupdfOutlineEntries(engine, items, objs); }
+    int Obj(TocItem* item) {
+        int i = item ? VecFind(items, item) : -1;
+        return i < 0 ? 0 : objs[i];
+    }
+    TocItem* Item(int obj) {
+        int i = obj ? VecFind(objs, obj) : -1;
+        return i < 0 ? nullptr : items[i];
+    }
+};
+
+// the bookmark the commands act on
+static TocItem* SelectedTocItem(MainWindow* win) {
+    if (!win->tocLoaded || !win->tocTreeView || HasTocFilter(win)) {
+        return nullptr;
+    }
+    return (TocItem*)win->tocTreeView->GetSelection();
+}
+
+static TocItem* FirstSibling(MainWindow* win, TocItem* item) {
+    if (item->parent) {
+        return item->parent->child;
+    }
+    WindowTab* tab = win->CurrentTab();
+    TocTree* tree = tab && tab->ctrl ? tab->ctrl->GetToc() : nullptr;
+    return tree && tree->root ? tree->root->child : nullptr;
+}
+
+static TocItem* PrevSibling(MainWindow* win, TocItem* item) {
+    TocItem* prev = nullptr;
+    for (TocItem* it = FirstSibling(win, item); it && it != item; it = it->next) {
+        prev = it;
+    }
+    return prev;
+}
+
+static TocItem* LastChild(TocItem* item) {
+    TocItem* last = item ? item->child : nullptr;
+    while (last && last->next) {
+        last = last->next;
+    }
+    return last;
+}
+
+struct TocEditState {
+    MainWindow* win = nullptr;
+    WindowTab* tab = nullptr;
+    DisplayModel* dm = nullptr;
+    EngineBase* engine = nullptr;
+    Vec<int> expanded;
+    int selectObj = 0;
+    bool rename = false;
+};
+
+static void CollectExpandedObjs(TocEditState* st) {
+    TocEntries entries(st->engine);
+    TreeView* tv = st->win->tocLoaded ? st->win->tocTreeView : nullptr;
+    bool tvShowsEntries = tv && st->tab->currToc && tv->treeModel == st->tab->currToc;
+    for (int i = 0; i < len(entries.items); i++) {
+        TocItem* it = entries.items[i];
+        if (!it->child) {
+            continue;
+        }
+        bool isExpanded = it->IsExpanded();
+        if (tvShowsEntries && it->userData) {
+            isExpanded = tv->IsExpanded((TreeItem)it);
+        }
+        if (isExpanded) {
+            VecAppend(st->expanded, entries.objs[i]);
+        }
+    }
+}
+
+struct TocRenameData {
+    MainWindow* win = nullptr;
+    WindowTab* tab = nullptr;
+    int obj = 0;
+};
+
+static void StartTocRename(TocRenameData* d);
+
+// the engine returns the new tree: carry the expansion over, show the tree
+// and select the edited entry
+static void TocOutlineReloaded(TocEditState* st) {
+    TocEntries entries(st->engine);
+    VecReset(st->tab->tocState);
+    for (int i = 0; i < len(entries.items); i++) {
+        TocItem* it = entries.items[i];
+        bool wantOpen = VecContains(st->expanded, entries.objs[i]);
+        if (it->child && wantOpen != it->isOpenDefault) {
+            VecAppend(st->tab->tocState, it->id);
+        }
+    }
+    st->dm->cb->TocChanged(st->dm);
+
+    MainWindow* win = st->win;
+    TocItem* sel = entries.Item(st->selectObj);
+    if (!sel || !win->tocLoaded || !IsCurrentTab(win, st->tab)) {
+        return;
+    }
+    TreeView* tv = win->tocTreeView;
+    HTREEITEM hi = tv->GetHandleByTreeItem((TreeItem)sel);
+    if (hi) {
+        TreeView_EnsureVisible(tv->hwnd, hi);
+    }
+    tv->SelectItem((TreeItem)sel);
+    if (st->rename) {
+        // after the sidebar has its size
+        auto* d = new TocRenameData{win, st->tab, st->selectObj};
+        uitask::Post(MkFunc0(StartTocRename, d), "StartTocRename");
+    }
+}
+
+static bool ApplyTocEdit(MainWindow* win, OutlineEdit& edit, TocEditState& st) {
+    st.win = win;
+    st.tab = win->CurrentTab();
+    st.dm = win->AsFixed();
+    st.engine = TocEditEngine(win);
+    if (!st.tab || !st.dm || !st.engine) {
+        return false;
+    }
+    CollectExpandedObjs(&st);
+    // so the moved / new entry shows
+    if (edit.parent) {
+        VecAppend(st.expanded, edit.parent);
+    }
+    int obj = 0;
+    bool ok = EngineMupdfEditOutline(st.engine, edit, &obj);
+    if (!ok) {
+        ShowWarningNotification(win, Tr("Couldn't edit bookmarks"), kNotif5SecsTimeOut);
+        return false;
+    }
+    if (!st.selectObj) {
+        st.selectObj = obj;
+    }
+    EngineMupdfReloadOutline(st.engine, MkFunc0(TocOutlineReloaded, &st));
+    ToolbarUpdateStateForWindow(win, true);
+    NotifyAnnotationsChanged(st.tab);
+    return true;
+}
+
+// first line of the selected text, for a new bookmark's title
+static TempStr SelectionTitleTemp(WindowTab* tab) {
+    constexpr int kMaxTitleLen = 120;
+    if (!tab->selectionOnPage || len(*tab->selectionOnPage) == 0) {
+        return {};
+    }
+    bool isTextOnly = false;
+    TempStr s = GetSelectedTextTemp(tab, StrL("\n"), isTextOnly);
+    if (!isTextOnly || len(s) == 0) {
+        return {};
+    }
+    int end = str::IndexOfChar(s, '\n');
+    if (end >= 0) {
+        s = Str(s.s, end);
+    }
+    str::TrimWsBoth(s);
+    if (len(s) > kMaxTitleLen) {
+        // don't cut a utf-8 sequence
+        int n = kMaxTitleLen;
+        while (n > 0 && ((u8)s.s[n] & 0xC0) == 0x80) {
+            n--;
+        }
+        s = Str(s.s, n);
+    }
+    return s;
+}
+
+// a new bookmark goes after the selected one, at the current view
+static void AddTocBookmark(MainWindow* win) {
+    WindowTab* tab = win->CurrentTab();
+    DisplayModel* dm = win->AsFixed();
+    EngineBase* engine = TocEditEngine(win);
+    if (!tab || !dm || !engine) {
+        return;
+    }
+    TocEntries entries(engine);
+    OutlineEdit edit;
+    edit.kind = OutlineEditKind::Add;
+    TocItem* sel = SelectedTocItem(win);
+    if (entries.Obj(sel)) {
+        edit.parent = entries.Obj(sel->parent);
+        edit.after = entries.Obj(sel);
+    } else {
+        // at the end of the top level, before attachments
+        for (TocItem* it : entries.items) {
+            if (!it->parent) {
+                edit.after = entries.Obj(it);
+            }
+        }
+    }
+    ScrollState ss = dm->GetScrollState();
+    edit.pageNo = ss.page;
+    edit.pos = PointF((float)std::max(ss.x, 0.0), (float)std::max(ss.y, 0.0));
+    edit.title = SelectionTitleTemp(tab);
+    if (len(edit.title) == 0) {
+        edit.title = fmt(Tr("Page %s").s, dm->GetPageLabeTemp(ss.page));
+    }
+    tab->showToc = true;
+    TocEditState st;
+    st.rename = true;
+    ApplyTocEdit(win, edit, st);
+}
+
+static void TocEndLabelEdit(TreeView::EndLabelEditEvent* ev);
+
+static void StartTocRename(TocRenameData* d) {
+    AutoDelete delData(d);
+    MainWindow* win = d->win;
+    if (!IsMainWindowValid(win) || !IsWindowTabValid(d->tab) || !IsCurrentTab(win, d->tab)) {
+        return;
+    }
+    EngineBase* engine = TocEditEngine(win);
+    TocItem* item = engine ? TocEntries(engine).Item(d->obj) : nullptr;
+    if (!item || !win->tocLoaded || HasTocFilter(win)) {
+        return;
+    }
+    if (!SidebarPanelShowing(win, SidebarView::Bookmarks)) {
+        ShowSidebarView(win, SidebarView::Bookmarks);
+    }
+    TreeView* tv = win->tocTreeView;
+    tv->onEndLabelEdit = MkFunc1Void(TocEndLabelEdit);
+    HWND hwndEdit = tv->EditLabel((TreeItem)item);
+    if (!hwndEdit) {
+        return;
+    }
+    // a Persian / Arabic title in a left-to-right tree reads right to left
+    TocItem one{};
+    one.title = item->title;
+    int l2r = 0, r2l = 0;
+    GetLeftRightCounts(&one, l2r, r2l);
+    bool treeIsRtl = (GetWindowLongW(tv->hwnd, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0;
+    if (r2l > l2r && !treeIsRtl) {
+        LONG ex = GetWindowLongW(hwndEdit, GWL_EXSTYLE);
+        SetWindowLongW(hwndEdit, GWL_EXSTYLE, ex | WS_EX_RTLREADING | WS_EX_RIGHT);
+    }
+}
+
+struct TocRenameDone {
+    MainWindow* win = nullptr;
+    WindowTab* tab = nullptr;
+    int obj = 0;
+    Str title;
+
+    ~TocRenameDone() { str::Free(title); }
+};
+
+static void ApplyTocRename(TocRenameDone* d) {
+    AutoDelete delData(d);
+    MainWindow* win = d->win;
+    if (!IsMainWindowValid(win) || !IsWindowTabValid(d->tab) || !IsCurrentTab(win, d->tab)) {
+        return;
+    }
+    OutlineEdit edit;
+    edit.kind = OutlineEditKind::Rename;
+    edit.obj = d->obj;
+    edit.title = d->title;
+    TocEditState st;
+    ApplyTocEdit(win, edit, st);
+}
+
+// runs inside the tree's notification: the tree is rebuilt later
+static void TocEndLabelEdit(TreeView::EndLabelEditEvent* ev) {
+    MainWindow* win = FindMainWindowByHwnd(ev->treeView->hwnd);
+    EngineBase* engine = TocEditEngine(win);
+    auto* item = (TocItem*)ev->treeItem;
+    if (!engine || !item) {
+        return;
+    }
+    Str title = ev->newText;
+    str::TrimWsBoth(title);
+    int obj = TocEntries(engine).Obj(item);
+    if (!obj || len(title) == 0 || str::Eq(title, item->title)) {
+        return;
+    }
+    auto* d = new TocRenameDone{win, win->CurrentTab(), obj, str::Dup(title)};
+    uitask::Post(MkFunc0(ApplyTocRename, d), "ApplyTocRename");
+}
+
+static bool CanEditTocItem(MainWindow* win, int cmdId) {
+    EngineBase* engine = TocEditEngine(win);
+    if (!engine) {
+        return false;
+    }
+    if (cmdId == CmdTocAddBookmark) {
+        return true;
+    }
+    TocEntries entries(engine);
+    TocItem* sel = SelectedTocItem(win);
+    if (!entries.Obj(sel)) {
+        return false;
+    }
+    switch (cmdId) {
+        case CmdTocMoveBookmarkUp:
+            return PrevSibling(win, sel) != nullptr;
+        case CmdTocMoveBookmarkDown:
+            return entries.Obj(sel->next) != 0;
+        case CmdTocIndentBookmark:
+            return PrevSibling(win, sel) != nullptr;
+        case CmdTocOutdentBookmark:
+            return sel->parent != nullptr;
+        default:
+            return true;
+    }
+}
+
+static bool IsTocBookmarkCmd(int cmdId) {
+    return cmdId >= CmdTocAddBookmark && cmdId <= CmdTocSetBookmarkDest;
+}
+
+// commands from the bookmarks context menu, the menu and the command palette.
+// Returns false if cmdId isn't one of them
+bool TocBookmarkCommand(MainWindow* win, int cmdId) {
+    if (!IsTocBookmarkCmd(cmdId)) {
+        return false;
+    }
+    if (!CanEditTocItem(win, cmdId)) {
+        if (cmdId != CmdTocAddBookmark && TocEditEngine(win)) {
+            ShowTemporaryNotification(win, Tr("Select a bookmark first"));
+        }
+        return true;
+    }
+    if (cmdId == CmdTocAddBookmark) {
+        AddTocBookmark(win);
+        return true;
+    }
+    TocEntries entries(TocEditEngine(win));
+    TocItem* sel = SelectedTocItem(win);
+    TocItem* prev = PrevSibling(win, sel);
+    OutlineEdit edit;
+    edit.obj = entries.Obj(sel);
+    TocEditState st;
+    switch (cmdId) {
+        case CmdTocRenameBookmark: {
+            auto* d = new TocRenameData{win, win->CurrentTab(), edit.obj};
+            StartTocRename(d);
+            return true;
+        }
+        case CmdTocDeleteBookmark: {
+            edit.kind = OutlineEditKind::Delete;
+            TocItem* next = sel->next ? sel->next : (prev ? prev : sel->parent);
+            st.selectObj = entries.Obj(next);
+            break;
+        }
+        case CmdTocMoveBookmarkUp:
+            edit.kind = OutlineEditKind::Move;
+            edit.parent = entries.Obj(sel->parent);
+            edit.after = entries.Obj(PrevSibling(win, prev));
+            break;
+        case CmdTocMoveBookmarkDown:
+            edit.kind = OutlineEditKind::Move;
+            edit.parent = entries.Obj(sel->parent);
+            edit.after = entries.Obj(sel->next);
+            break;
+        case CmdTocIndentBookmark:
+            edit.kind = OutlineEditKind::Move;
+            edit.parent = entries.Obj(prev);
+            edit.after = entries.Obj(LastChild(prev));
+            break;
+        case CmdTocOutdentBookmark:
+            edit.kind = OutlineEditKind::Move;
+            edit.parent = entries.Obj(sel->parent->parent);
+            edit.after = entries.Obj(sel->parent);
+            break;
+        case CmdTocSetBookmarkDest: {
+            edit.kind = OutlineEditKind::SetDest;
+            ScrollState ss = win->AsFixed()->GetScrollState();
+            edit.pageNo = ss.page;
+            edit.pos = PointF((float)std::max(ss.x, 0.0), (float)std::max(ss.y, 0.0));
+            break;
+        }
+    }
+    ApplyTocEdit(win, edit, st);
+    return true;
+}
+
+// keys for editing in the focused bookmarks tree: F2 rename, Del delete, Ins add,
+// Alt+Shift+arrows move, Esc cancels a drag. Returns true if the key was used
+bool TocTreeTakesKey(MainWindow* win, HWND hwnd, WPARAM key) {
+    if (!win || !win->tocTreeView || hwnd != win->tocTreeView->hwnd) {
+        return false;
+    }
+    if (key == VK_ESCAPE && win->tocTreeView->IsDragging()) {
+        win->tocTreeView->EndItemDrag(false);
+        return true;
+    }
+    if (!TocEditEngine(win)) {
+        return false;
+    }
+    bool ctrl = IsCtrlPressed();
+    bool shift = IsShiftPressed();
+    bool alt = IsAltPressed();
+    int cmdId = 0;
+    if (!ctrl && !shift && !alt) {
+        if (key == VK_F2) {
+            cmdId = CmdTocRenameBookmark;
+        } else if (key == VK_DELETE) {
+            cmdId = CmdTocDeleteBookmark;
+        } else if (key == VK_INSERT) {
+            cmdId = CmdTocAddBookmark;
+        }
+    } else if (alt && shift && !ctrl) {
+        // in a right-to-left tree a child is indented to the left
+        bool isRtl = (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0;
+        WPARAM indentKey = isRtl ? VK_LEFT : VK_RIGHT;
+        WPARAM outdentKey = isRtl ? VK_RIGHT : VK_LEFT;
+        if (key == VK_UP) {
+            cmdId = CmdTocMoveBookmarkUp;
+        } else if (key == VK_DOWN) {
+            cmdId = CmdTocMoveBookmarkDown;
+        } else if (key == indentKey) {
+            cmdId = CmdTocIndentBookmark;
+        } else if (key == outdentKey) {
+            cmdId = CmdTocOutdentBookmark;
+        }
+    }
+    if (!cmdId) {
+        return false;
+    }
+    TocBookmarkCommand(win, cmdId);
+    return true;
+}
+
+// drop the bookmark edit items the clicked entry can't use
+static void RemoveTocEditMenuItems(MainWindow* win, HMENU popup) {
+    for (int cmdId = CmdTocAddBookmark; cmdId <= CmdTocSetBookmarkDest; cmdId++) {
+        if (!CanEditTocItem(win, cmdId)) {
+            MenuRemove(popup, cmdId);
+        }
+    }
+}
+
+// The move that dropping dragged on target makes. false if it can't be
+// dropped there or the drop changes nothing. No target: can it be dragged
+static bool TocDropEdit(MainWindow* win, TocItem* dragged, TocItem* target, TreeView::DropPos pos, OutlineEdit& edit) {
+    EngineBase* engine = TocEditEngine(win);
+    if (!engine || HasTocFilter(win)) {
+        return false;
+    }
+    TocEntries entries(engine);
+    edit.kind = OutlineEditKind::Move;
+    edit.obj = entries.Obj(dragged);
+    if (!edit.obj) {
+        return false;
+    }
+    if (!target) {
+        return true;
+    }
+    if (!entries.Obj(target)) {
+        return false;
+    }
+    // not on itself or into its own children
+    for (TocItem* p = target; p; p = p->parent) {
+        if (p == dragged) {
+            return false;
+        }
+    }
+    switch (pos) {
+        case TreeView::DropPos::Onto: {
+            TocItem* last = LastChild(target);
+            edit.parent = entries.Obj(target);
+            edit.after = entries.Obj(last);
+            return last != dragged;
+        }
+        case TreeView::DropPos::Before: {
+            TocItem* prev = PrevSibling(win, target);
+            edit.parent = entries.Obj(target->parent);
+            edit.after = entries.Obj(prev);
+            return prev != dragged;
+        }
+        case TreeView::DropPos::After:
+            edit.parent = entries.Obj(target->parent);
+            edit.after = entries.Obj(target);
+            return target->next != dragged;
+        default:
+            return false;
+    }
+}
+
+struct TocDropData {
+    MainWindow* win = nullptr;
+    WindowTab* tab = nullptr;
+    OutlineEdit edit;
+};
+
+static void ApplyTocDrop(TocDropData* d) {
+    AutoDelete delData(d);
+    if (!IsMainWindowValid(d->win) || !IsWindowTabValid(d->tab) || !IsCurrentTab(d->win, d->tab)) {
+        return;
+    }
+    TocEditState st;
+    ApplyTocEdit(d->win, d->edit, st);
+}
+
+static void TocDragDrop(TreeView::DragDropEvent* ev) {
+    MainWindow* win = FindMainWindowByHwnd(ev->treeView->hwnd);
+    if (!win) {
+        return;
+    }
+    OutlineEdit edit;
+    ev->allowed = TocDropEdit(win, (TocItem*)ev->dragged, (TocItem*)ev->target, ev->pos, edit);
+    if (!ev->isDrop || !ev->allowed) {
+        return;
+    }
+    // the tree is rebuilt: not while it's handling the mouse
+    auto* d = new TocDropData{win, win->CurrentTab(), edit};
+    uitask::Post(MkFunc0(ApplyTocDrop, d), "ApplyTocDrop");
+}
+
+static void CollectTocItemsPreOrder(TocItem* item, Vec<TocItem*>& out) {
+    for (; item; item = item->next) {
+        VecAppend(out, item);
+        CollectTocItemsPreOrder(item->child, out);
+    }
+}
+
+// for -dbg-control: one line per bookmark, "<no> <depth> <page>[ *] <title>",
+// * on the selected one
+TempStr TocSelectResultTemp(MainWindow* win, int itemNo, Str labelText, int* exitCodeOut) {
+    *exitCodeOut = 1;
+    WindowTab* tab = win->CurrentTab();
+    TocTree* tree = tab && tab->ctrl ? tab->ctrl->GetToc() : nullptr;
+    TreeView* tv = win->tocTreeView;
+    if (!tree || !tree->root || !win->tocLoaded || !tv) {
+        return str::DupTemp(StrL("ERROR no-toc\n"));
+    }
+    Vec<TocItem*> items;
+    CollectTocItemsPreOrder(tree->root->child, items);
+    if (itemNo > len(items)) {
+        return fmt("ERROR no-item %d\n", itemNo);
+    }
+    if (itemNo > 0) {
+        TocItem* item = items[itemNo - 1];
+        HTREEITEM hi = tv->GetHandleByTreeItem((TreeItem)item);
+        if (hi) {
+            TreeView_EnsureVisible(tv->hwnd, hi);
+        }
+        tv->SelectItem((TreeItem)item);
+    }
+    HWND hwndEdit = TreeView_GetEditControl(tv->hwnd);
+    if (hwndEdit && len(labelText) > 0) {
+        SetWindowTextW(hwndEdit, CWStrTemp(ToWStrTemp(labelText)));
+        TreeView_EndEditLabelNow(tv->hwnd, FALSE);
+        hwndEdit = nullptr;
+    }
+
+    str::Builder out;
+    EngineBase* engine = win->AsFixed() ? win->AsFixed()->GetEngine() : nullptr;
+    out.Append(fmt("dirty=%d editing=%d\n", EngineHasUnsavedAnnotations(engine) ? 1 : 0, hwndEdit ? 1 : 0));
+    auto* sel = (TocItem*)tv->GetSelection();
+    for (int i = 0; i < len(items); i++) {
+        TocItem* it = items[i];
+        int depth = 0;
+        for (TocItem* p = it->parent; p; p = p->parent) {
+            depth++;
+        }
+        out.Append(fmt("%d %d %d%s %s\n", i + 1, depth, it->pageNo, it == sel ? StrL(" *") : StrL(""), it->title));
+    }
+    *exitCodeOut = 0;
+    return ToStrTemp(out);
+}
+
+// for -dbg-control: drags bookmark fromNo (pre-order, 1-based) to bookmark
+// toNo. pos: 0 before, 1 after, 2 onto, 3 above the tree, 4 below it.
+// mode: "drop", "hold" (keeps dragging), "finish" (drops a held drag), "esc"
+// (posts Esc to the tree), "mouse" (sends the button / move messages)
+TempStr TocDragResultTemp(MainWindow* win, int fromNo, int toNo, int pos, Str mode, int* exitCodeOut) {
+    *exitCodeOut = 1;
+    WindowTab* tab = win->CurrentTab();
+    TocTree* tree = tab && tab->ctrl ? tab->ctrl->GetToc() : nullptr;
+    TreeView* tv = win->tocTreeView;
+    if (!tree || !tree->root || !win->tocLoaded || !tv) {
+        return str::DupTemp(StrL("ERROR no-toc\n"));
+    }
+    Vec<TocItem*> items;
+    CollectTocItemsPreOrder(tree->root->child, items);
+    auto itemAt = [&](int no) -> TocItem* { return no >= 1 && no <= len(items) ? items[no - 1] : nullptr; };
+
+    // the point for pos on bookmark toNo, in client coordinates
+    Point pt{};
+    RECT client{};
+    GetClientRect(tv->hwnd, &client);
+    if (pos == 3 || pos == 4) {
+        pt = {DpiScale(20), pos == 3 ? -4 : (int)client.bottom + 4};
+    } else if (TocItem* to = itemAt(toNo)) {
+        Rect row, label;
+        HTREEITEM h = tv->GetHandleByTreeItem((TreeItem)to);
+        TreeView_EnsureVisible(tv->hwnd, h);
+        tv->GetItemRect((TreeItem)to, false, row);
+        tv->GetItemRect((TreeItem)to, true, label);
+        int y = row.y + row.dy / 2;
+        if (pos == 0) {
+            y = row.y + 1;
+        } else if (pos == 1) {
+            y = row.y + row.dy - 2;
+        }
+        pt = {label.x + 5, y};
+    }
+
+    TocItem* from = itemAt(fromNo);
+    if (str::Eq(mode, StrL("mouse")) && from) {
+        Rect label;
+        tv->GetItemRect((TreeItem)from, true, label);
+        Point start{label.x + 5, label.y + label.dy / 2};
+        SendMessageW(tv->hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(start.x, start.y));
+        Point step{start.x, start.y + GetSystemMetrics(SM_CYDRAG) + 2};
+        SendMessageW(tv->hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(step.x, step.y));
+        SendMessageW(tv->hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(pt.x, pt.y));
+        SendMessageW(tv->hwnd, WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
+    } else if (str::Eq(mode, StrL("esc"))) {
+        PostMessageW(tv->hwnd, WM_KEYDOWN, VK_ESCAPE, 1);
+    } else if (str::Eq(mode, StrL("finish"))) {
+        tv->EndItemDrag(true);
+    } else if (from || tv->IsDragging()) {
+        if (!tv->IsDragging() && !tv->BeginItemDrag((TreeItem)from, false)) {
+            return str::DupTemp(StrL("ERROR can't drag\n"));
+        }
+        tv->UpdateItemDrag(pt);
+        UpdateWindow(tv->hwnd);
+        if (str::Eq(mode, StrL("drop"))) {
+            tv->EndItemDrag(true);
+        }
+    }
+
+    str::Builder out;
+    auto* target = (TocItem*)tv->dropTarget;
+    TreeItem top = tv->GetTreeItemByHandle(TreeView_GetFirstVisible(tv->hwnd));
+    out.Append(fmt("dragging=%d target=%s pos=%d allowed=%d top=%s\n", tv->IsDragging() ? 1 : 0,
+                   target ? target->title : StrL("-"), (int)tv->dropPos, tv->dropAllowed ? 1 : 0,
+                   top ? ((TocItem*)top)->title : StrL("-")));
+    *exitCodeOut = 0;
+    return ToStrTemp(out);
+}
+
 void CreateToc(MainWindow* win) {
     HWND parent = win->sidebarTop->hwnd;
     auto* filterEdit = new Edit();
@@ -1210,6 +1874,7 @@ void CreateToc(MainWindow* win) {
     treeView->onKeyDown = MkFunc1Void(TocTreeKeyDown);
     treeView->onGetTooltip = MkFunc1Void(TocCustomizeTooltip);
     treeView->onClick = MkFunc1Void(TocTreeClick);
+    treeView->onDragDrop = MkFunc1Void(TocDragDrop);
 
     treeView->Create(args);
     ReportIf(!treeView->hwnd);

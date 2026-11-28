@@ -39,6 +39,7 @@
 #include "AnnotPlacement.h"
 #include "AnnotPlacementCommon.h"
 #include "AnnotPlacementCursors.h"
+#include "Measure.h"
 
 // measure at a big size and scale down: GDI+ rounds a lot at 12 px
 constexpr float kFreeTextMeasureSize = 96.f;
@@ -617,6 +618,39 @@ static void PaintInkPlacement(MainWindow* win, HDC hdc, DisplayModel* dm) {
     }
 }
 
+// what a measurement placed so far measures, in a box by the cursor
+static void PaintMeasureReadout(MainWindow* win, HDC hdc, DisplayModel* dm) {
+    TempStr text = MeasureReadoutTemp(win, dm);
+    if (len(text) == 0) {
+        return;
+    }
+    WStr ws = ToWStrTemp(text);
+    Gdiplus::Graphics gs(hdc);
+    gs.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+    Gdiplus::Font font(L"Segoe UI", (Gdiplus::REAL)DpiScale(13), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::StringFormat sf(Gdiplus::StringFormat::GenericTypographic());
+    int flags = sf.GetFormatFlags() | Gdiplus::StringFormatFlagsNoWrap;
+    if (IsUIRtl()) {
+        flags |= Gdiplus::StringFormatFlagsDirectionRightToLeft;
+    }
+    sf.SetFormatFlags(flags);
+    Gdiplus::RectF measured;
+    gs.MeasureString(ws.s, ws.len, &font, Gdiplus::PointF(0, 0), &sf, &measured);
+
+    int pad = DpiScale(4);
+    int offset = DpiScale(16);
+    Point at = win->annotPlacement.end;
+    Gdiplus::RectF box((Gdiplus::REAL)(at.x + offset), (Gdiplus::REAL)(at.y + offset), measured.Width + (2 * pad),
+                       measured.Height + (2 * pad));
+    Gdiplus::SolidBrush bg(Gdiplus::Color(235, 255, 255, 255));
+    Gdiplus::Pen border(Gdiplus::Color(255, 0, 80, 200), 1.f);
+    gs.FillRectangle(&bg, box);
+    gs.DrawRectangle(&border, box.X, box.Y, box.Width, box.Height);
+    Gdiplus::SolidBrush fg(Gdiplus::Color(255, 0, 0, 0));
+    Gdiplus::RectF textBox(box.X + pad, box.Y + pad, measured.Width, measured.Height);
+    gs.DrawString(ws.s, ws.len, &font, textBox, &sf, &fg);
+}
+
 void PaintAnnotationPlacement(MainWindow* win, HDC hdc, DisplayModel* dm) {
     if (!win || !dm || !IsPlacingAnnotation(win)) {
         return;
@@ -627,6 +661,7 @@ void PaintAnnotationPlacement(MainWindow* win, HDC hdc, DisplayModel* dm) {
     PaintPolyLinePlacement(win, hdc, dm);
     PaintShapePlacement(win, hdc, dm);
     PaintInkPlacement(win, hdc, dm);
+    PaintMeasureReadout(win, hdc, dm);
 }
 
 static bool PointDumpCursor(AnnotPlacementKind kind, bool active) {
@@ -667,6 +702,7 @@ TempStr AnnotationPlacementStateTemp(MainWindow* win) {
             StrL("inkPlacement active=0 notification=0 cursor=0 mouseDown=0 strokes=0 points=0 cmd=0 page=-1 "
                  "message=\n"));
         out.Append(StrL("highlighterPlacement active=0 notification=0 cmd=0 message=\n"));
+        out.Append(StrL("measureReadout text=\n"));
         return ToStrTemp(out);
     }
 
@@ -739,6 +775,7 @@ TempStr AnnotationPlacementStateTemp(MainWindow* win) {
         out.Append(fmt("highlighterPlacement active=%d notification=%d cmd=%d message=%s\n", on ? 1 : 0, notif ? 1 : 0,
                        on ? p.cmdId : 0, message));
     }
+    out.Append(fmt("measureReadout text=%s\n", MeasureReadoutTemp(win, win->AsFixed())));
     return ToStrTemp(out);
 }
 

@@ -605,6 +605,7 @@ ToolbarButtonInfo gPdfAnnotationButtons[] = {
     {gIconAnnotSquare, CmdCreateAnnotSquare, TrN("Square")},
     {gIconAnnotCircle, CmdCreateAnnotCircle, TrN("Circle")},
     {gIconAnnotPolygon, CmdCreateAnnotPolygon, TrN("Polygon")},
+    {gIconMeasure, CmdMeasureDistance, TrN("Measure Distance")},
     {nullptr, 0, {}},
     {gIconAnnotRedact, CmdCreateAnnotRedact, TrN("Redact")},
     {gIconApplyRedactions, CmdApplyRedactions, TrN("Apply Redactions")},

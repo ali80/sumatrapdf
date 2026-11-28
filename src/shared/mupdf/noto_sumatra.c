@@ -72,6 +72,9 @@ typedef struct {
 #define EMPTY(SCRIPT) {NULL, "", SCRIPT, FZ_LANG_UNSET, NO_SUBFONT, REGULAR},
 static const font_entry inbuilt_fonts[] = {
 #include "../../../ext/mupdf/source/fitz/font-table.h"
+    // SumatraPDF: Persian / Arabic text font (ext/vazirmatn), e.g. font-family:Vazirmatn
+    {"Vazirmatn_Regular_ttf", "Vazirmatn", UCDN_SCRIPT_ARABIC, FZ_LANG_UNSET, NO_SUBFONT, REGULAR},
+    {"Vazirmatn_Bold_ttf", "Vazirmatn", UCDN_SCRIPT_ARABIC, FZ_LANG_UNSET, NO_SUBFONT, BOLD},
     {NULL, "", END_OF_DATA, FZ_LANG_UNSET, NO_SUBFONT, REGULAR}};
 #undef FONT
 #undef ALIAS

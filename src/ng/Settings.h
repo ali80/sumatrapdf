@@ -763,6 +763,11 @@ struct Annotations {
     // Alignment in the compact property row): left, center or right.
     // Right-to-left scripts (Arabic, Hebrew, Persian) want right
     Str freeTextAlignment;
+    // font of free text in a right-to-left script (Persian, Arabic,
+    // Hebrew) that has no font chosen. Vazirmatn is built in; any
+    // installed font works. If empty, MuPDF picks a font with the script's
+    // glyphs
+    Str freeTextRtlFont;
     // colors offered by the drop-down on the annotation toolbar's buttons,
     // separated by space. Picking one sets the color of new annotations of
     // that type. The color a button currently makes annotations in is

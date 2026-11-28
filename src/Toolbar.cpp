@@ -1855,6 +1855,17 @@ static void BuildSaveHoverMenu(MainWindow* win, ToolbarHoverBuildEvent* ev) {
     ev->layout = NewToolbarHoverMenu(win, items);
 }
 
+// the measure button: distance, the other measurements and the scale
+static void BuildMeasureHoverMenu(MainWindow* win, ToolbarHoverBuildEvent* ev) {
+    Vec<ToolbarHoverMenuItem> items;
+    VecAppend(items, {Str(gIconMeasure), Tr("Measure Distance"), CmdMeasureDistance});
+    VecAppend(items, {Str(gIconAnnotPolyLine), Tr("Measure Perimeter"), CmdMeasurePerimeter});
+    VecAppend(items, {Str(gIconAnnotPolygon), Tr("Measure Area"), CmdMeasureArea});
+    VecAppend(items, {Str(gIconMeasureScale), Tr("Set Measurement Scale..."), CmdMeasureSetScale});
+    VecAppend(items, {Str(gIconAnnotLine), Tr("Calibrate Measurement Scale"), CmdMeasureCalibrate});
+    ev->layout = NewToolbarHoverMenu(win, items);
+}
+
 //--- the annotation buttons' color drop-down
 
 // Every annotation button that creates something with a color offers the colors
@@ -2733,6 +2744,7 @@ static void BuildToolbarLayout(MainWindow* win) {
     mainRow->AddChild(box, 1);
 
     SetToolbarHoverDropdown(win, CmdSaveAnnotations, MkFunc1(BuildSaveHoverMenu, win));
+    SetToolbarHoverDropdown(win, CmdMeasureDistance, MkFunc1(BuildMeasureHoverMenu, win));
     // one strip for the two of them, so it doesn't jump when the mouse crosses
     // from one to the other
     SetToolbarHoverDropdown(win, CmdZoomIn, MkFunc1(BuildZoomHoverMenu, win), CmdZoomIn);

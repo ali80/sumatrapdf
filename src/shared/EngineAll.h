@@ -104,6 +104,8 @@ EngineBase* CreateEngineMupdfFromData(Str data, Str nameHint, PasswordUI* pwdUI)
 Str LoadEmbeddedPDFFile(Str path);
 TempStr ParseEmbeddedStreamNumber(Str path, int* streamNoOut);
 Annotation* EngineMupdfCreateAnnotation(EngineBase*, int pageNo, PointF pos, AnnotCreateArgs* args);
+struct MeasureScale;
+bool EngineMupdfPageMeasureScale(EngineBase*, int pageNo, PointF pt, MeasureScale& out);
 void EngineMupdfGetAnnotations(EngineBase*, Vec<Annotation*>&);
 void EngineMupdfGetLoadedAnnotations(EngineBase*, Vec<Annotation*>&);
 bool EngineMupdfTryGetLoadedAnnotations(EngineBase*, Vec<Annotation*>&);
@@ -116,6 +118,82 @@ bool EngineMupdfHasRedactMarks(EngineBase*);
 bool EngineMupdfHasRedactMarksNoWait(EngineBase*);
 bool EngineMupdfHasUserRedactMarks(EngineBase*);
 bool EngineMupdfApplyRedactions(EngineBase*, Vec<Annotation*>& deletedOut);
+
+// page marks (watermark, header / footer, page number, Bates number), written
+// into the page content. Anchors are in reading order, 3 per row
+enum class PdfMarkAnchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+};
+enum class PdfMarkLayer {
+    Over,
+    Behind,
+};
+struct PdfPageMark {
+    // with {page}, {pages}, {bates}, {date}, {file}; ignored if imagePath is set
+    Str text;
+    Str imagePath;
+    Str fontName;
+    float fontSize = 12;
+    float rgb[3]{};
+    float opacity = 1;
+    // degrees counter-clockwise, about the mark's center
+    float rotation = 0;
+    // image width as a fraction of the page width
+    float imageScale = 0.5f;
+    PdfMarkAnchor anchor = PdfMarkAnchor::Center;
+    // distance from the page edges, in points
+    float margin = 36;
+    PdfMarkLayer layer = PdfMarkLayer::Over;
+};
+struct PdfPageMarks {
+    Vec<PdfPageMark> marks;
+    // 1-based, all if empty
+    Vec<int> pages;
+    // {page} on the first marked page
+    int pageNumberStart = 1;
+    // {bates} on the first marked page is batesPrefix + batesStart (batesDigits wide) + batesSuffix
+    Str batesPrefix;
+    Str batesSuffix;
+    int batesStart = 1;
+    int batesDigits = 6;
+    Str date;
+    Str fileName;
+};
+bool EngineMupdfAddPageMarks(EngineBase*, const PdfPageMarks& marks, TempStr* errOut);
+bool PdfFileAddPageMarks(Str srcPath, Str destPath, const PdfPageMarks& marks, TempStr* errOut,
+                         int* nPagesOut = nullptr);
+
+// batch tools: read srcPath, write destPath (not srcPath)
+struct PdfCompressArgs {
+    // downsample and re-encode lossy images
+    bool images = true;
+    int imageDpi = 150;
+    int jpegQuality = 75;
+};
+bool PdfFileCompress(Str srcPath, Str destPath, const PdfCompressArgs& args, TempStr* errOut);
+
+struct PdfOcrArgs {
+    // tesseract languages, e.g. "fas+eng"
+    Str language;
+    // folder with <lang>.traineddata; an ASCII path (tesseract uses fopen)
+    Str dataDir;
+    int dpi = 300;
+    // pages that already have text are left alone
+    bool skipPagesWithText = true;
+    AtomicBool* cancel = nullptr;
+    // gets the 0-based page about to be recognized
+    Func1<int> onPage;
+};
+bool PdfFileOcr(Str srcPath, Str destPath, const PdfOcrArgs& args, TempStr* errOut, int* nOcrPagesOut);
+
 void EngineMupdfBeginOperation(EngineBase*, const char* name);
 void EngineMupdfEndOperation(EngineBase*);
 bool EngineMupdfCanUndo(EngineBase*);
@@ -138,6 +216,65 @@ struct PdfMergePage {
     int rotation = 0;
 };
 bool EngineMupdfMergePdfs(const Vec<PdfMergeSource>& srcs, const Vec<PdfMergePage>& pages, Str destPath);
+
+// page structure edits, applied to a copy of the document in memory
+enum class PdfPageEditKind {
+    Rotate,
+    Crop,
+    Uncrop,
+    InsertBlank,
+    InsertFile,
+};
+struct PdfPageEdit {
+    PdfPageEditKind kind = PdfPageEditKind::Rotate;
+    // Rotate / Crop / Uncrop: 1-based pages
+    Vec<int> pages;
+    // Rotate: degrees clockwise
+    int degrees = 0;
+    // Crop: left, top, right, bottom in points, of the page as shown
+    float margins[4]{};
+    // Insert*: 0-based index of the first new page
+    int at = 0;
+    // InsertBlank: how many, sized like page sizeLikePageNo
+    int count = 1;
+    int sizeLikePageNo = 1;
+    // InsertFile: the PDF and its 1-based pages, all if empty
+    Str srcPath;
+    Vec<int> srcPages;
+};
+Str EngineMupdfSnapshot(EngineBase*);
+EngineBase* EngineMupdfNewEdited(EngineBase* like, Str bytes);
+EngineBase* EngineMupdfEditPages(EngineBase*, const PdfPageEdit& edit, TempStr* errOut);
+bool EngineMupdfWritePdfPages(EngineBase* like, Str bytes, const Vec<int>& pages, Str destPath);
+int EngineMupdfPdfPageCount(Str path);
+bool EngineMupdfPagesEdited(EngineBase*);
+
+// bookmarks (the PDF outline). An entry is named by its object number
+enum class OutlineEditKind {
+    Add,
+    Rename,
+    Delete,
+    Move,
+    SetDest,
+};
+struct OutlineEdit {
+    OutlineEditKind kind = OutlineEditKind::Add;
+    // the entry; not for Add
+    int obj = 0;
+    // Add / Move: the new parent (0: top level) and previous sibling (0: first)
+    int parent = 0;
+    int after = 0;
+    // Add / Rename
+    Str title;
+    // Add / SetDest: 1-based page and the point at the top-left of the view
+    int pageNo = 0;
+    PointF pos;
+};
+bool EngineMupdfCanEditOutline(EngineBase*);
+void EngineMupdfOutlineEntries(EngineBase*, Vec<TocItem*>& itemsOut, Vec<int>& objsOut);
+bool EngineMupdfEditOutline(EngineBase*, const OutlineEdit& edit, int* objOut);
+void EngineMupdfReloadOutline(EngineBase*, const Func0& tocChanged);
+bool EngineMupdfOutlineEdited(EngineBase*);
 
 bool EngineMupdfSupportsAnnotations(EngineBase*);
 bool EngineMupdfIsPdf(EngineBase* engine);

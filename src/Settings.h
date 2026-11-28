@@ -96,6 +96,32 @@ struct TextSnippet {
     Str key;
 };
 
+// custom image stamps (e.g. company stamps) placed from the context
+// menu or the command palette
+struct Stamp {
+    // name shown in the context menu and the command palette
+    Str name;
+    // path of the image (e.g. a transparent .png of a company stamp)
+    Str image;
+    // width on the page, in points (72 per inch); 0 uses the image's own
+    // size
+    int width;
+    // keyboard shortcut
+    Str key;
+    // text of a text stamp, used when Image is not set. ${date}, ${time},
+    // ${user} and ${date-fa} (Persian calendar and digits, year first) are
+    // filled in when it's placed; \n starts a new line. Right-to-left text
+    // (e.g. Persian) is laid out right to left in
+    // Annotations.FreeTextRtlFont
+    Str text;
+    // color of a text stamp's text and border; dark red if not set
+    ParsedColor color;
+    // font size of a text stamp, in points; 0 means 14
+    int textSize;
+    // if true, a placed stamp can't be moved, resized, edited or deleted
+    bool locked;
+};
+
 // list of additional external viewers for various file types. See [docs
 // for more
 // information](https://www.sumatrapdfreader.org/docs/Customize-external-viewers)
@@ -766,6 +792,11 @@ struct Annotations {
     // Alignment in the compact property row): left, center or right.
     // Right-to-left scripts (Arabic, Hebrew, Persian) want right
     Str freeTextAlignment;
+    // font of free text in a right-to-left script (Persian, Arabic,
+    // Hebrew) that has no font chosen. Vazirmatn is built in; any
+    // installed font works. If empty, MuPDF picks a font with the script's
+    // glyphs
+    Str freeTextRtlFont;
     // colors offered by the drop-down on the annotation toolbar's buttons,
     // separated by space. Picking one sets the color of new annotations of
     // that type. The color a button currently makes annotations in is
@@ -825,6 +856,117 @@ struct Annotations {
     int popupFontSize;
 };
 
+// last used values of Add Watermark, Add Header and Footer, Add Page
+// Numbers and Add Bates Numbering
+struct PageMarks {
+    // watermark is text or an image
+    Str watermarkType;
+    // text of a text watermark
+    Str watermarkText;
+    // path of the image of an image watermark
+    Str watermarkImage;
+    // font of a text watermark
+    Str watermarkFontName;
+    // font size of a text watermark, in points
+    float watermarkFontSize;
+    // color of a text watermark
+    ParsedColor watermarkColor;
+    // opacity of the watermark, in percent
+    int watermarkOpacity;
+    // rotation of the watermark, in degrees counter-clockwise
+    float watermarkRotation;
+    // width of an image watermark, in percent of the page width
+    int watermarkImageScale;
+    // where the watermark goes on the page
+    Str watermarkPosition;
+    // watermark goes over or behind the page content
+    Str watermarkLayer;
+    // left part of the header; may use {page}, {pages}, {date}, {file},
+    // {bates}
+    Str headerLeft;
+    // center part of the header
+    Str headerCenter;
+    // right part of the header
+    Str headerRight;
+    // left part of the footer
+    Str footerLeft;
+    // center part of the footer
+    Str footerCenter;
+    // right part of the footer
+    Str footerRight;
+    // text of a page number
+    Str pageNumberFormat;
+    // page number of the first numbered page
+    int pageNumberStart;
+    // where the page number goes
+    Str pageNumberPosition;
+    // text before a Bates number
+    Str batesPrefix;
+    // text after a Bates number
+    Str batesSuffix;
+    // Bates number of the next numbered page; advances as documents are
+    // numbered
+    int batesStart;
+    // digits of a Bates number, padded with zeros
+    int batesDigits;
+    // where the Bates number goes
+    Str batesPosition;
+    // font of headers, footers, page and Bates numbers
+    Str fontName;
+    // font size of headers, footers, page and Bates numbers, in points
+    float fontSize;
+    // color of headers, footers, page and Bates numbers
+    ParsedColor textColor;
+    // distance of page marks from the page edges, in points (72 per inch)
+    float margin;
+};
+
+// last used drawing scale of Measure Distance, Measure Perimeter and
+// Measure Area. A PDF page with its own scale (/VP /Measure) uses that
+// instead
+struct Measure {
+    // length on the page of the drawing scale, in ScaleDocUnit
+    float scaleDocLength;
+    // unit of ScaleDocLength
+    Str scaleDocUnit;
+    // real length that ScaleDocLength on the page stands for
+    float scaleRealLength;
+    // unit of ScaleRealLength and of measurements
+    Str scaleRealUnit;
+    // digits after the decimal point of measurements
+    int precision;
+};
+
+// last used values of Batch Process
+struct BatchProcess {
+    // what Batch Process does to each file
+    Str action;
+    // name of the Stamps entry the stamp action places
+    Str stamp;
+    // where the stamp goes on the page
+    Str stampPosition;
+    // pages that get the stamp
+    Str stampPages;
+    // if true, placed stamps can't be moved, edited or deleted
+    bool stampLocked;
+    // if true, compress also downsamples and re-encodes images
+    bool compressImages;
+    // resolution compressed images are downsampled to
+    int imageDpi;
+    // JPEG quality (10 to 100) of re-encoded images
+    int jpegQuality;
+    // Tesseract languages of OCR, joined with +, e.g. fas+eng. Needs
+    // <lang>.traineddata in the tessdata folder next to the settings file
+    Str ocrLanguage;
+    // if true, results go to OutputDir, else next to each file with
+    // OutputSuffix
+    bool useOutputDir;
+    // folder results are written to
+    Str outputDir;
+    // added to a file's name for its result, e.g. a_processed.pdf
+    Str outputSuffix;
+};
+
 // reading bar (View menu): a horizontal band on the page to keep your
 // place. Highlight fills the band; Invert dims everything else
 struct ReadingBar {
@@ -875,6 +1017,9 @@ struct Settings {
     // predefined text inserted as a free text annotation from the context
     // menu or the command palette
     Vec<TextSnippet*>* textSnippets;
+    // custom image stamps (e.g. company stamps) placed from the context
+    // menu or the command palette
+    Vec<Stamp*>* stamps;
     // if true, the Annotations window shows the selected annotation's note
     // under the list
     bool annotationsWindowShowNote;
@@ -1047,6 +1192,15 @@ struct Settings {
     FixedPageUI fixedPageUI;
     // default values for annotations in PDF documents
     Annotations annotations;
+    // last used values of Add Watermark, Add Header and Footer, Add Page
+    // Numbers and Add Bates Numbering
+    PageMarks pageMarks;
+    // last used drawing scale of Measure Distance, Measure Perimeter and
+    // Measure Area. A PDF page with its own scale (/VP /Measure) uses that
+    // instead
+    Measure measure;
+    // last used values of Batch Process
+    BatchProcess batchProcess;
     // width of the favorites / bookmarks sidebar in screen pixels, as last
     // resized (0 means the default)
     int sidebarDx;

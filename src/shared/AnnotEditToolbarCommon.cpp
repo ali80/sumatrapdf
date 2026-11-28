@@ -857,7 +857,8 @@ Annotation* LiveToolbarAnnot(AnnotEditToolbarBase* tb) {
 }
 
 void DeleteAnnotationAndUpdateUI(WindowTab* tab, Annotation* annot) {
-    if (!annot || !tab) {
+    // a locked annotation (PDF Locked flag) can't be deleted; unlock it first
+    if (!annot || !tab || IsLocked(annot)) {
         return;
     }
     Annotation* keepSelected = annot == tab->selectedAnnotation ? nullptr : tab->selectedAnnotation;

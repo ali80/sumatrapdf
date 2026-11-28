@@ -97,6 +97,9 @@ call :fonts noto NotoSans-Regular.otf NotoSerif-Regular.otf NotoSansMath-Regular
 if errorlevel 1 exit /b 1
 call :fonts noto NotoSansSymbols-Regular.otf NotoSansSymbols2-Regular.otf NotoEmoji-Regular.ttf
 if errorlevel 1 exit /b 1
+REM Vazirmatn: the Persian / Arabic font for annotation text (ext\vazirmatn)
+robocopy "%ROOT%\ext\vazirmatn" "%STAGING%\fonts" Vazirmatn-*.ttf /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 exit /b 1
 goto pack
 
 :no_fonts

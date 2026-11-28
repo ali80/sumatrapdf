@@ -35,3 +35,4 @@ extern MenuDef menuDefContextTab[];
 extern MenuDef menuDefContextToc[];
 extern MenuDef menuDefContextFav[];
 extern MenuDef menuDefCreateAnnotUnderCursor[];
+extern MenuDef menuDefMeasure[];

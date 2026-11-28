@@ -833,6 +833,24 @@ const textSnippet: Field[] = [
   field("Key", Str, null, "keyboard shortcut"),
 ];
 
+const stamp: Field[] = [
+  field("Name", Str, null, "name shown in the context menu and the command palette"),
+  field("Image", Str, null, "path of the image (e.g. a transparent .png of a company stamp)"),
+  field("Width", Int, 0, "width on the page, in points (72 per inch); 0 uses the image's own size"),
+  field("Key", Str, null, "keyboard shortcut"),
+  field(
+    "Text",
+    Str,
+    null,
+    "text of a text stamp, used when Image is not set. ${date}, ${time}, ${user} and ${date-fa} " +
+      "(Persian calendar and digits, year first) are filled in when it's placed; \\n starts a new line. " +
+      "Right-to-left text (e.g. Persian) is laid out right to left in Annotations.FreeTextRtlFont",
+  ),
+  field("Color", Color, "", "color of a text stamp's text and border; dark red if not set"),
+  field("TextSize", Int, 0, "font size of a text stamp, in points; 0 means 14"),
+  field("Locked", Bool, false, "if true, a placed stamp can't be moved, resized, edited or deleted"),
+];
+
 const selectionHandler: Field[] = [
   field(
     "URL",
@@ -952,6 +970,13 @@ const annotations: Field[] = [
     .enum(["left", "center", "right"])
     .ver("3.7"),
   field(
+    "FreeTextRtlFont",
+    Str,
+    "Vazirmatn",
+    "font of free text in a right-to-left script (Persian, Arabic, Hebrew) that has no font chosen. " +
+      "Vazirmatn is built in; any installed font works. If empty, MuPDF picks a font with the script's glyphs",
+  ).ver("3.7"),
+  field(
     "PresetColors",
     Str,
     "#ffff00 #8bf05d #99defa #f199d2 #e24745 #ff0000 #0000ff #000000",
@@ -1053,6 +1078,87 @@ const annotations: Field[] = [
     "font size of the card that shows an annotation's text when it is clicked, in pixels; " +
       "0 uses UIFontSize. Not scaled by the display scaling",
   ).ver("3.7"),
+];
+
+// where a page mark goes; the order is PdfMarkAnchor's
+const kPageMarkPositions = [
+  "top-left",
+  "top",
+  "top-right",
+  "left",
+  "center",
+  "right",
+  "bottom-left",
+  "bottom",
+  "bottom-right",
+];
+
+const pageMarks: Field[] = [
+  field("WatermarkType", Str, "text", "watermark is text or an image").enum(["text", "image"]).ver("3.7"),
+  field("WatermarkText", Str, "CONFIDENTIAL", "text of a text watermark").ver("3.7"),
+  field("WatermarkImage", Str, "", "path of the image of an image watermark").ver("3.7"),
+  field("WatermarkFontName", Str, "Helvetica", "font of a text watermark").ver("3.7"),
+  field("WatermarkFontSize", Float, 72, "font size of a text watermark, in points").ver("3.7"),
+  field("WatermarkColor", Color, rgb(0xff, 0x00, 0x00), "color of a text watermark").ver("3.7"),
+  field("WatermarkOpacity", Int, 30, "opacity of the watermark, in percent").ver("3.7"),
+  field("WatermarkRotation", Float, 45, "rotation of the watermark, in degrees counter-clockwise").ver("3.7"),
+  field("WatermarkImageScale", Int, 50, "width of an image watermark, in percent of the page width").ver("3.7"),
+  field("WatermarkPosition", Str, "center", "where the watermark goes on the page").enum(kPageMarkPositions).ver("3.7"),
+  field("WatermarkLayer", Str, "over", "watermark goes over or behind the page content")
+    .enum(["over", "behind"])
+    .ver("3.7"),
+  field("HeaderLeft", Str, "", "left part of the header; may use {page}, {pages}, {date}, {file}, {bates}").ver("3.7"),
+  field("HeaderCenter", Str, "", "center part of the header").ver("3.7"),
+  field("HeaderRight", Str, "", "right part of the header").ver("3.7"),
+  field("FooterLeft", Str, "", "left part of the footer").ver("3.7"),
+  field("FooterCenter", Str, "", "center part of the footer").ver("3.7"),
+  field("FooterRight", Str, "", "right part of the footer").ver("3.7"),
+  field("PageNumberFormat", Str, "Page {page} of {pages}", "text of a page number").ver("3.7"),
+  field("PageNumberStart", Int, 1, "page number of the first numbered page").ver("3.7"),
+  field("PageNumberPosition", Str, "bottom", "where the page number goes").enum(kPageMarkPositions).ver("3.7"),
+  field("BatesPrefix", Str, "", "text before a Bates number").ver("3.7"),
+  field("BatesSuffix", Str, "", "text after a Bates number").ver("3.7"),
+  field("BatesStart", Int, 1, "Bates number of the next numbered page; advances as documents are numbered").ver("3.7"),
+  field("BatesDigits", Int, 6, "digits of a Bates number, padded with zeros").ver("3.7"),
+  field("BatesPosition", Str, "bottom-right", "where the Bates number goes").enum(kPageMarkPositions).ver("3.7"),
+  field("FontName", Str, "Helvetica", "font of headers, footers, page and Bates numbers").ver("3.7"),
+  field("FontSize", Float, 10, "font size of headers, footers, page and Bates numbers, in points").ver("3.7"),
+  field("TextColor", Color, rgb(0, 0, 0), "color of headers, footers, page and Bates numbers").ver("3.7"),
+  field("Margin", Float, 36, "distance of page marks from the page edges, in points (72 per inch)").ver("3.7"),
+];
+
+const kMeasureUnits = ["mm", "cm", "m", "in", "ft"];
+
+const measure: Field[] = [
+  field("ScaleDocLength", Float, 1, "length on the page of the drawing scale, in ScaleDocUnit").ver("3.7"),
+  field("ScaleDocUnit", Str, "cm", "unit of ScaleDocLength").enum(kMeasureUnits).ver("3.7"),
+  field("ScaleRealLength", Float, 1, "real length that ScaleDocLength on the page stands for").ver("3.7"),
+  field("ScaleRealUnit", Str, "cm", "unit of ScaleRealLength and of measurements").enum(kMeasureUnits).ver("3.7"),
+  field("Precision", Int, 2, "digits after the decimal point of measurements").ver("3.7"),
+];
+
+const batchProcess: Field[] = [
+  field("Action", Str, "compress", "what Batch Process does to each file")
+    .enum(["stamp", "watermark", "header-footer", "page-numbers", "bates", "compress", "ocr"])
+    .ver("3.7"),
+  field("Stamp", Str, "", "name of the Stamps entry the stamp action places").ver("3.7"),
+  field("StampPosition", Str, "bottom-right", "where the stamp goes on the page").enum(kPageMarkPositions).ver("3.7"),
+  field("StampPages", Str, "first", "pages that get the stamp").enum(["first", "last", "all"]).ver("3.7"),
+  field("StampLocked", Bool, false, "if true, placed stamps can't be moved, edited or deleted").ver("3.7"),
+  field("CompressImages", Bool, true, "if true, compress also downsamples and re-encodes images").ver("3.7"),
+  field("ImageDpi", Int, 150, "resolution compressed images are downsampled to").ver("3.7"),
+  field("JpegQuality", Int, 75, "JPEG quality (10 to 100) of re-encoded images").ver("3.7"),
+  field(
+    "OcrLanguage",
+    Str,
+    "eng",
+    "Tesseract languages of OCR, joined with +, e.g. fas+eng. Needs <lang>.traineddata in the tessdata folder " +
+      "next to the settings file",
+  ).ver("3.7"),
+  field("UseOutputDir", Bool, false, "if true, results go to OutputDir, else next to each file with OutputSuffix")
+    .ver("3.7"),
+  field("OutputDir", Str, "", "folder results are written to").ver("3.7"),
+  field("OutputSuffix", Str, "_processed", "added to a file's name for its result, e.g. a_processed.pdf").ver("3.7"),
 ];
 
 const favorite: Field[] = [
@@ -2143,6 +2249,21 @@ const globalPrefs: Field[] = [
   emptyLine(),
   struct("Annotations", annotations, "default values for annotations in PDF documents").ver("3.3"),
   emptyLine(),
+  struct(
+    "PageMarks",
+    pageMarks,
+    "last used values of Add Watermark, Add Header and Footer, Add Page Numbers and Add Bates Numbering",
+  ).ver("3.7"),
+  emptyLine(),
+  struct(
+    "Measure",
+    measure,
+    "last used drawing scale of Measure Distance, Measure Perimeter and Measure Area. " +
+      "A PDF page with its own scale (/VP /Measure) uses that instead",
+  ).ver("3.7"),
+  emptyLine(),
+  struct("BatchProcess", batchProcess, "last used values of Batch Process").ver("3.7"),
+  emptyLine(),
   array(
     "ExternalViewers",
     externalViewer,
@@ -2170,6 +2291,12 @@ const globalPrefs: Field[] = [
     "TextSnippets",
     textSnippet,
     "predefined text inserted as a free text annotation from the context menu or the command palette",
+  ).ver("3.7"),
+  emptyLine(),
+  array(
+    "Stamps",
+    stamp,
+    "custom image stamps (e.g. company stamps) placed from the context menu or the command palette",
   ).ver("3.7"),
   emptyLine(),
   array("Shortcuts", keyboardShortcut, "custom keyboard shortcuts"),
@@ -2333,6 +2460,9 @@ const globalPrefsLayout = [
   "ComicBookUI",
   "FixedPageUI",
   "Annotations",
+  "PageMarks",
+  "Measure",
+  "BatchProcess",
   "SidebarDx",
   "ScrollLineAmount",
   "SaveMemory",

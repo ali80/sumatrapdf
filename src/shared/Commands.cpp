@@ -358,12 +358,41 @@ const CommandInfo gCommands[] = {
     {CmdDebugSaveSettings, "CmdDebugSaveSettings\0", StrL("Debug: Save Settings")},
     {CmdNewTab, "CmdNewTab\0", StrL("New Tab")},
     {CmdShowSignatures, "CmdShowSignatures\0", StrL("Show Signatures")},
+    {CmdInsertStamp, "CmdInsertStamp\0", StrL("Insert Stamp")},
+    {CmdAddStamp, "CmdAddStamp\0", StrL("Add Stamp...")},
+    {CmdPdfRotatePageLeft, "CmdPdfRotatePageLeft\0", StrL("Rotate Current Page Left")},
+    {CmdPdfRotatePageRight, "CmdPdfRotatePageRight\0", StrL("Rotate Current Page Right")},
+    {CmdPdfRotatePages, "CmdPdfRotatePages\0", StrL("Rotate Pages...")},
+    {CmdPdfCropPages, "CmdPdfCropPages\0", StrL("Crop Pages...")},
+    {CmdPdfInsertBlankPage, "CmdPdfInsertBlankPage\0", StrL("Insert Blank Page")},
+    {CmdPdfInsertPages, "CmdPdfInsertPages\0", StrL("Insert Pages...")},
+    {CmdPdfSplit, "CmdPdfSplit\0", StrL("Split PDF...")},
+    {CmdAddWatermark, "CmdAddWatermark\0", StrL("Add Watermark...")},
+    {CmdAddHeaderFooter, "CmdAddHeaderFooter\0", StrL("Add Header and Footer...")},
+    {CmdAddPageNumbers, "CmdAddPageNumbers\0", StrL("Add Page Numbers...")},
+    {CmdAddBatesNumbering, "CmdAddBatesNumbering\0", StrL("Add Bates Numbering...")},
+    {CmdTocAddBookmark, "CmdTocAddBookmark\0", StrL("Add Bookmark")},
+    {CmdTocRenameBookmark, "CmdTocRenameBookmark\0", StrL("Rename Bookmark")},
+    {CmdTocDeleteBookmark, "CmdTocDeleteBookmark\0", StrL("Delete Bookmark")},
+    {CmdTocMoveBookmarkUp, "CmdTocMoveBookmarkUp\0", StrL("Move Bookmark Up")},
+    {CmdTocMoveBookmarkDown, "CmdTocMoveBookmarkDown\0", StrL("Move Bookmark Down")},
+    {CmdTocIndentBookmark, "CmdTocIndentBookmark\0", StrL("Indent Bookmark")},
+    {CmdTocOutdentBookmark, "CmdTocOutdentBookmark\0", StrL("Outdent Bookmark")},
+    {CmdTocSetBookmarkDest, "CmdTocSetBookmarkDest\0", StrL("Set Bookmark Destination to Current View")},
+    {CmdToggleAnnotationLock, "CmdToggleAnnotationLock\0", StrL("Lock / Unlock Annotation")},
+    {CmdMeasureDistance, "CmdMeasureDistance\0", StrL("Measure Distance")},
+    {CmdMeasurePerimeter, "CmdMeasurePerimeter\0", StrL("Measure Perimeter")},
+    {CmdMeasureArea, "CmdMeasureArea\0", StrL("Measure Area")},
+    {CmdMeasureSetScale, "CmdMeasureSetScale\0", StrL("Set Measurement Scale...")},
+    {CmdMeasureCalibrate, "CmdMeasureCalibrate\0", StrL("Calibrate Measurement Scale")},
+    {CmdBatchProcess, "CmdBatchProcess\0", StrL("Batch Process...")},
 };
 const int gCommandsCount = dimofi(gCommands);
 
 const CommandInfo gCommandAltDescs[] = {
     {CmdNavigateFilesInFolder, "CmdNavigateFilesInFolder\0", StrL("Browse Files In Folder...")},
     {CmdAdvancedSettings, "CmdAdvancedSettings\0", StrL("Advanced Options...")},
+    {CmdBatchProcess, "CmdBatchProcess\0", StrL("Compress / OCR / Stamp Many PDFs...")},
 };
 const int gCommandAltDescsCount = dimofi(gCommandAltDescs);
 // clang-format on
@@ -442,6 +471,17 @@ static const ArgSpec argSpecs[] = {
     // a favorite in the Favorites menu, e.g. [CmdFavorite C:\dir\file.pdf page=3]
     {CmdFavorite, kCmdArgFilePath, CommandArg::Type::String}, // default
     {CmdFavorite, kCmdArgPage, CommandArg::Type::String},
+
+    // e.g. [CmdInsertStamp width=100 C:\stamps\seal.png] (the path takes the rest)
+    {CmdInsertStamp, kCmdArgImage, CommandArg::Type::String}, // default
+    {CmdInsertStamp, kCmdArgWidth, CommandArg::Type::Int},
+    {CmdInsertStamp, kCmdArgLocked, CommandArg::Type::Bool},
+
+    // e.g. [CmdAddWatermark all] or [CmdAddPageNumbers 2-]: last used values, no dialog
+    {CmdAddWatermark, kCmdArgPages, CommandArg::Type::String},      // default
+    {CmdAddHeaderFooter, kCmdArgPages, CommandArg::Type::String},   // default
+    {CmdAddPageNumbers, kCmdArgPages, CommandArg::Type::String},    // default
+    {CmdAddBatesNumbering, kCmdArgPages, CommandArg::Type::String}, // default
 
     {CmdNone, StrL(""), CommandArg::Type::None}, // sentinel
 };
@@ -677,6 +717,24 @@ CommandArg* NewStringArg(Str name, Str val) {
 CommandArg* NewFloatArg(Str name, float val) {
     auto* res = NewArg(CommandArg::Type::Float, name);
     res->floatVal = val;
+    return res;
+}
+
+CommandArg* NewIntArg(Str name, int val) {
+    auto* res = NewArg(CommandArg::Type::Int, name);
+    res->intVal = val;
+    return res;
+}
+
+CommandArg* NewBoolArg(Str name, bool val) {
+    auto* res = NewArg(CommandArg::Type::Bool, name);
+    res->boolVal = val;
+    return res;
+}
+
+CommandArg* NewColorArg(Str name, ParsedColor col) {
+    auto* res = NewArg(CommandArg::Type::Color, name);
+    res->colorVal = col;
     return res;
 }
 

@@ -3,6 +3,7 @@
 
 #include "base/Base.h"
 #include "base/Win.h"
+#include "gui/Dpi.h"
 
 #include "gui/UIModels.h"
 
@@ -196,12 +197,308 @@ static bool HandleKey(TreeView* tree, WPARAM wp) {
     return true;
 }
 
+//--- dragging items within the tree
+
+// Started by a mouse move with the button down (the control's own drag
+// detection, TVS_DISABLEDRAGDROP, stays off: it runs a modal loop on every
+// button-down). The drop position is drawn over the control after it paints:
+//
+//   ------------ Before: line at the row's top
+//   [ target ]   Onto: frame around the label
+//   ------------ After: line at the row's bottom
+
+static constexpr UINT_PTR kDragScrollTimerId = 0x7d01;
+static constexpr UINT kDragScrollMs = 60;
+
+static void InvalidateDropMark(TreeView* tv) {
+    if (tv->dropMarkRect.IsEmpty()) {
+        return;
+    }
+    RECT rc = ToRECT(tv->dropMarkRect);
+    InvalidateRect(tv->hwnd, &rc, TRUE);
+}
+
+// the row under pt, which part of it, and the mark for that
+static HTREEITEM DropTargetAt(TreeView* tv, Point pt, TreeView::DropPos* posOut, Rect* markOut) {
+    HWND hwnd = tv->hwnd;
+    *posOut = TreeView::DropPos::None;
+    *markOut = {};
+    TVHITTESTINFO ht{};
+    ht.pt = {pt.x, pt.y};
+    HTREEITEM h = TreeView_HitTest(hwnd, &ht);
+    constexpr UINT onRow = TVHT_ONITEM | TVHT_ONITEMINDENT | TVHT_ONITEMRIGHT | TVHT_ONITEMBUTTON;
+    TreeView::DropPos pos = TreeView::DropPos::None;
+    if (h && (ht.flags & onRow)) {
+        RECT rc{};
+        TreeView_GetItemRect(hwnd, h, &rc, FALSE);
+        int dy = rc.bottom - rc.top;
+        int y = pt.y - rc.top;
+        pos = TreeView::DropPos::Onto;
+        if (y < dy / 4) {
+            pos = TreeView::DropPos::Before;
+        } else if (y >= dy - dy / 4) {
+            pos = TreeView::DropPos::After;
+        }
+        // right below an open parent is its first child
+        HTREEITEM child = TreeView_GetChild(hwnd, h);
+        bool isOpen = (TreeView_GetItemState(hwnd, h, TVIS_EXPANDED) & TVIS_EXPANDED) != 0;
+        if (pos == TreeView::DropPos::After && child && isOpen) {
+            h = child;
+            pos = TreeView::DropPos::Before;
+        }
+    } else if (!h && pt.y >= 0) {
+        // empty space below the items: after the last top-level item
+        h = TreeView_GetRoot(hwnd);
+        for (HTREEITEM next = h; next; next = TreeView_GetNextSibling(hwnd, next)) {
+            h = next;
+        }
+        pos = TreeView::DropPos::After;
+    }
+    if (!h || pos == TreeView::DropPos::None) {
+        return nullptr;
+    }
+
+    RECT row{};
+    RECT label{};
+    RECT client{};
+    TreeView_GetItemRect(hwnd, h, &row, FALSE);
+    TreeView_GetItemRect(hwnd, h, &label, TRUE);
+    GetClientRect(hwnd, &client);
+    int thick = std::max(2, DpiScaleByDpi(DpiGetForHwnd(hwnd), 2));
+    if (pos == TreeView::DropPos::Onto) {
+        *markOut = Rect(label.left, row.top, client.right - label.left, row.bottom - row.top);
+    } else {
+        int y = pos == TreeView::DropPos::Before ? row.top : row.bottom;
+        // the first and last rows' lines stay inside
+        y = std::clamp(y - thick / 2, 0, std::max(0, (int)client.bottom - thick));
+        *markOut = Rect(label.left, y, client.right - label.left, thick);
+    }
+    *posOut = pos;
+    return h;
+}
+
+static void DrawDropMark(TreeView* tv) {
+    if (!tv->dropAllowed || tv->dropMarkRect.IsEmpty()) {
+        return;
+    }
+    HDC hdc = GetDC(tv->hwnd);
+    if (!hdc) {
+        return;
+    }
+    COLORREF col = TreeView_GetTextColor(tv->hwnd);
+    if (col == (COLORREF)-1) {
+        col = GetSysColor(COLOR_WINDOWTEXT);
+    }
+    HBRUSH br = CreateSolidBrush(col);
+    RECT rc = ToRECT(tv->dropMarkRect);
+    if (tv->dropPos == TreeView::DropPos::Onto) {
+        int thick = std::max(2, DpiScaleByDpi(DpiGetForHwnd(tv->hwnd), 2));
+        for (int i = 0; i < thick; i++) {
+            FrameRect(hdc, &rc, br);
+            InflateRect(&rc, -1, -1);
+        }
+    } else {
+        FillRect(hdc, &rc, br);
+    }
+    DeleteObject(br);
+    ReleaseDC(tv->hwnd, hdc);
+}
+
+static bool CallDragDrop(TreeView* tv, TreeItem target, TreeView::DropPos pos, bool isDrop) {
+    TreeView::DragDropEvent ev;
+    ev.treeView = tv;
+    ev.dragged = tv->dragItem;
+    ev.target = target;
+    ev.pos = pos;
+    ev.isDrop = isDrop;
+    tv->onDragDrop.Call(&ev);
+    return ev.allowed;
+}
+
+// capture is false when not driven by the mouse (tests)
+bool TreeView::BeginItemDrag(TreeItem ti, bool capture) {
+    if (!onDragDrop.IsValid() || !ti || dragItem) {
+        return false;
+    }
+    dragItem = ti;
+    if (!CallDragDrop(this, 0, DropPos::None, false)) {
+        dragItem = 0;
+        return false;
+    }
+    dropTarget = 0;
+    dropPos = DropPos::None;
+    dropAllowed = false;
+    dropMarkRect = {};
+    dragCaptured = capture;
+    if (capture) {
+        SetCapture(hwnd);
+    }
+    SetTimer(hwnd, kDragScrollTimerId, kDragScrollMs, nullptr);
+    return true;
+}
+
+// pt is in client coordinates, may be outside of the control
+void TreeView::UpdateItemDrag(Point pt) {
+    if (!dragItem) {
+        return;
+    }
+    dragPt = pt;
+    DropPos pos = DropPos::None;
+    Rect mark;
+    HTREEITEM h = DropTargetAt(this, pt, &pos, &mark);
+    TreeItem target = h ? GetTreeItemByHandle(h) : 0;
+    bool changed = target != dropTarget || pos != dropPos || !(mark == dropMarkRect);
+    if (changed) {
+        InvalidateDropMark(this);
+        dropTarget = target;
+        dropPos = pos;
+        dropMarkRect = mark;
+        dropAllowed = target && CallDragDrop(this, target, pos, false);
+        InvalidateDropMark(this);
+    }
+    if (dragCaptured) {
+        SetCursor(LoadCursorW(nullptr, dropAllowed ? IDC_ARROW : IDC_NO));
+    }
+}
+
+void TreeView::EndItemDrag(bool drop) {
+    if (!dragItem) {
+        return;
+    }
+    KillTimer(hwnd, kDragScrollTimerId);
+    InvalidateDropMark(this);
+    TreeItem target = dropTarget;
+    DropPos pos = dropPos;
+    bool allowed = dropAllowed;
+    bool captured = dragCaptured;
+    // cleared before ReleaseCapture(): WM_CAPTURECHANGED ends a drag
+    dragCaptured = false;
+    if (captured && GetCapture() == hwnd) {
+        ReleaseCapture();
+    }
+    if (drop && allowed) {
+        CallDragDrop(this, target, pos, true);
+    }
+    dragItem = 0;
+    dragCandidate = 0;
+    dropTarget = 0;
+    dropPos = DropPos::None;
+    dropAllowed = false;
+    dropMarkRect = {};
+}
+
+// near the top or bottom edge the tree scrolls, a line per tick
+static void DragAutoScroll(TreeView* tv) {
+    RECT client{};
+    GetClientRect(tv->hwnd, &client);
+    int margin = std::max(8, (int)TreeView_GetItemHeight(tv->hwnd));
+    int y = tv->dragPt.y;
+    WPARAM dir = 0;
+    if (y < client.top + margin) {
+        dir = SB_LINEUP;
+    } else if (y >= client.bottom - margin) {
+        dir = SB_LINEDOWN;
+    } else {
+        return;
+    }
+    SendMessageW(tv->hwnd, WM_VSCROLL, dir, 0);
+    // what's under the point changed
+    tv->dropTarget = 0;
+    tv->UpdateItemDrag(tv->dragPt);
+}
+
+// mouse side of dragging; true if msg was used up
+static bool DragOnMessage(TreeView* tv, ControlBase::WndProcEvent* ev) {
+    UINT msg = ev->msg;
+    WPARAM wp = ev->wparam;
+    LPARAM lp = ev->lparam;
+    Point pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    switch (msg) {
+        case WM_LBUTTONDOWN:
+            tv->dragCandidate = tv->GetItemAt(pt.x, pt.y);
+            tv->dragStartPt = pt;
+            return false;
+        case WM_MOUSEMOVE: {
+            if (tv->dragItem) {
+                // a drag not started by the mouse (tests) ignores it
+                if (!tv->dragCaptured) {
+                    return true;
+                }
+                if (wp & MK_LBUTTON) {
+                    tv->UpdateItemDrag(pt);
+                } else {
+                    tv->EndItemDrag(false);
+                }
+                return true;
+            }
+            if (!tv->dragCandidate || !(wp & MK_LBUTTON)) {
+                tv->dragCandidate = 0;
+                return false;
+            }
+            int dx = std::abs(pt.x - tv->dragStartPt.x);
+            int dy = std::abs(pt.y - tv->dragStartPt.y);
+            if (dx <= GetSystemMetrics(SM_CXDRAG) && dy <= GetSystemMetrics(SM_CYDRAG)) {
+                return false;
+            }
+            TreeItem ti = tv->dragCandidate;
+            tv->dragCandidate = 0;
+            if (!tv->BeginItemDrag(ti, true)) {
+                return false;
+            }
+            tv->UpdateItemDrag(pt);
+            return true;
+        }
+        case WM_LBUTTONUP:
+            tv->dragCandidate = 0;
+            if (!tv->dragItem || !tv->dragCaptured) {
+                return false;
+            }
+            tv->UpdateItemDrag(pt);
+            tv->EndItemDrag(true);
+            // the control may still hold the capture from its button-down
+            if (GetCapture() == tv->hwnd) {
+                ReleaseCapture();
+            }
+            return true;
+        case WM_KEYDOWN:
+            if (tv->dragItem && wp == VK_ESCAPE) {
+                tv->EndItemDrag(false);
+                return true;
+            }
+            return false;
+        case WM_CAPTURECHANGED:
+            if (tv->dragItem && tv->dragCaptured && (HWND)lp != tv->hwnd) {
+                tv->EndItemDrag(false);
+            }
+            return false;
+        case WM_TIMER:
+            if (wp == kDragScrollTimerId && tv->dragItem) {
+                DragAutoScroll(tv);
+                return true;
+            }
+            return false;
+    }
+    return false;
+}
+
 void TreeView::WndProc(ControlBase::WndProcEvent* ev) {
     HWND hwnd = ev->hwnd;
     UINT msg = ev->msg;
     WPARAM wparam = ev->wparam;
     LPARAM lparam = ev->lparam;
     TreeView* w = this;
+
+    if (onDragDrop.IsValid() && DragOnMessage(this, ev)) {
+        ev->result = 0;
+        ev->didHandle = true;
+        return;
+    }
+    if (WM_PAINT == msg && dragItem && dropAllowed) {
+        ev->result = FinalWindowProc(msg, wparam, lparam);
+        ev->didHandle = true;
+        DrawDropMark(this);
+        return;
+    }
 
     if (WM_RBUTTONDOWN == msg) {
         // this is needed to make right click trigger context menu
@@ -514,6 +811,33 @@ bool TreeView::GetState(TreeItem item) {
     return res != 0;
 }
 
+// TVS_EDITLABELS is on only while editing: with it a click on the selected
+// item would start editing too
+static void SetEditLabelsStyle(HWND hwnd, bool on) {
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    style = on ? (style | TVS_EDITLABELS) : (style & ~(LONG_PTR)TVS_EDITLABELS);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+}
+
+// Starts editing the item's label in place; onEndLabelEdit gets the result.
+// Returns the edit control
+HWND TreeView::EditLabel(TreeItem ti) {
+    HTREEITEM hi = GetHandleByTreeItem(ti);
+    if (!hi) {
+        return nullptr;
+    }
+    TreeView_EnsureVisible(hwnd, hi);
+    ::SetFocus(hwnd);
+    labelEditStarted = true;
+    SetEditLabelsStyle(hwnd, true);
+    HWND hwndEdit = TreeView_EditLabel(hwnd, hi);
+    if (!hwndEdit) {
+        labelEditStarted = false;
+        SetEditLabelsStyle(hwnd, false);
+    }
+    return hwndEdit;
+}
+
 // if context menu invoked via keyboard, get selected item
 // if via right-click, selects the item under the cursor
 // in both cases can return null
@@ -684,6 +1008,29 @@ void TreeView::OnNotifyReflect(ControlBase::NotifyReflectEvent* rev) {
         }
         onClick.Call(&ev);
         rev->result = ev.result;
+        return;
+    }
+
+    if (code == TVN_BEGINLABELEDITW) {
+        // only edits we started; TRUE cancels
+        rev->result = labelEditStarted ? FALSE : TRUE;
+        return;
+    }
+
+    if (code == TVN_ENDLABELEDITW) {
+        labelEditStarted = false;
+        SetEditLabelsStyle(hwnd, false);
+        auto* di = (NMTVDISPINFOW*)lp;
+        // pszText is null when cancelled
+        if (onEndLabelEdit.IsValid() && di->item.pszText) {
+            TreeView::EndLabelEditEvent ev;
+            ev.treeView = w;
+            ev.treeItem = GetTreeItemByHandle(di->item.hItem);
+            ev.newText = ToUtf8Temp(WStr(di->item.pszText));
+            onEndLabelEdit.Call(&ev);
+        }
+        // the model owns the text: the handler updates it
+        rev->result = FALSE;
         return;
     }
 

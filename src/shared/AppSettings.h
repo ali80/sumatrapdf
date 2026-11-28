@@ -16,6 +16,7 @@ extern int gInitialSessionDataGen;
 extern void (*gRememberSessionStateFn)();
 
 struct PlatformFont;
+struct Stamp;
 
 TempStr GetSettingsPathTemp();
 TempStr GetSettingsFileNameTemp();
@@ -29,6 +30,7 @@ void ForceReloadSettings();
 void ReloadDeferredSettings();
 void ApplySettingsToOpenWindows();
 void CleanUpSettings();
+void CreateStampCommand(Stamp* st);
 void RegisterSettingsForFileChanges();
 void UnregisterSettingsForFileChanges();
 int GetAppFontSize();

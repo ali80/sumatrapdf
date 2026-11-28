@@ -431,7 +431,7 @@ pdf_write_line_cap_appearance(fz_context *ctx, fz_buffer *buf, fz_rect *rect,
 	}
 }
 
-static float pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res, fz_point a, fz_point b);
+static float pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res, fz_point a, fz_point b, int force_top);
 
 static void
 pdf_write_line_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res)
@@ -499,7 +499,7 @@ pdf_write_line_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_
 
 	if (pdf_dict_get_bool(ctx, annot->obj, PDF_NAME(Cap)))
 	{
-		float gap = pdf_write_line_caption(ctx, annot, buf, rect, res, a, b);
+		float gap = pdf_write_line_caption(ctx, annot, buf, rect, res, a, b, 0);
 		if (gap > 0)
 		{
 			fz_point m = fz_make_point((a.x + b.x) / 2, (a.y + b.y) / 2);
@@ -922,6 +922,95 @@ polygon_winding(fz_context *ctx, pdf_obj *v, int n)
 	return area < 0;
 }
 
+/* SumatraPDF: the vector v of PDF space as it is shown on the page: rotated
+ * clockwise by the page's /Rotate */
+static fz_point
+displayed_vector(fz_context *ctx, pdf_annot *annot, fz_point v)
+{
+	int rotate = pdf_to_int(ctx, pdf_dict_get_inheritable(ctx, annot->page->obj, PDF_NAME(Rotate)));
+	rotate = ((rotate % 360) + 360) % 360;
+	if (rotate == 90)
+		return fz_make_point(v.y, -v.x);
+	if (rotate == 180)
+		return fz_make_point(-v.x, -v.y);
+	if (rotate == 270)
+		return fz_make_point(-v.y, v.x);
+	return v;
+}
+
+/* SumatraPDF: /IT /PolygonDimension or /PolyLineDimension, an area or
+ * perimeter measurement */
+static int
+is_dimension_intent(fz_context *ctx, pdf_annot *annot)
+{
+	pdf_obj *it = pdf_dict_get(ctx, annot->obj, PDF_NAME(IT));
+	return pdf_name_eq(ctx, it, PDF_NAME(PolygonDimension)) || pdf_name_eq(ctx, it, PDF_NAME(PolyLineDimension));
+}
+
+/* SumatraPDF: the caption of an area goes in the middle of the polygon
+ * (area-weighted centroid), the caption of a perimeter above its longest
+ * segment. A line from a to b that is far longer than the caption centers
+ * it at the midpoint. */
+static void
+pdf_write_dimension_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res, pdf_obj *verts, int n, int close)
+{
+	const float reach = 10000;
+	fz_point a, b, p, q;
+	float area = 0, cx = 0, cy = 0, best = -1, d, cross;
+	int i;
+
+	if (close && n >= 3)
+	{
+		for (i = 0; i < n; i++)
+		{
+			p.x = pdf_array_get_real(ctx, verts, i*2+0);
+			p.y = pdf_array_get_real(ctx, verts, i*2+1);
+			q.x = pdf_array_get_real(ctx, verts, ((i+1)%n)*2+0);
+			q.y = pdf_array_get_real(ctx, verts, ((i+1)%n)*2+1);
+			cross = p.x * q.y - q.x * p.y;
+			area += cross;
+			cx += (p.x + q.x) * cross;
+			cy += (p.y + q.y) * cross;
+		}
+		if (fabsf(area) > 1e-3f)
+		{
+			cx /= 3 * area;
+			cy /= 3 * area;
+		}
+		else
+		{
+			cx = (rect->x0 + rect->x1) / 2;
+			cy = (rect->y0 + rect->y1) / 2;
+		}
+		/* along the PDF axis that is shown left to right */
+		p = displayed_vector(ctx, annot, fz_make_point(1, 0));
+		q = displayed_vector(ctx, annot, fz_make_point(0, 1));
+		d = p.x != 0 ? p.x : q.x;
+		a = p.x != 0 ? fz_make_point(cx - reach * d, cy) : fz_make_point(cx, cy - reach * d);
+		b = p.x != 0 ? fz_make_point(cx + reach * d, cy) : fz_make_point(cx, cy + reach * d);
+		pdf_write_line_caption(ctx, annot, buf, rect, res, a, b, 0);
+		return;
+	}
+
+	a = b = fz_make_point(0, 0);
+	for (i = 0; i + 1 < n; i++)
+	{
+		p.x = pdf_array_get_real(ctx, verts, i*2+0);
+		p.y = pdf_array_get_real(ctx, verts, i*2+1);
+		q.x = pdf_array_get_real(ctx, verts, (i+1)*2+0);
+		q.y = pdf_array_get_real(ctx, verts, (i+1)*2+1);
+		d = hypotf(q.x - p.x, q.y - p.y);
+		if (d > best)
+		{
+			best = d;
+			a = p;
+			b = q;
+		}
+	}
+	if (best > 0)
+		pdf_write_line_caption(ctx, annot, buf, rect, res, a, b, 1);
+}
+
 static void
 pdf_write_polygon_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res, int close)
 {
@@ -1039,6 +1128,10 @@ pdf_write_polygon_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, 
 
 		pdf_write_line_cap_appearance(ctx, buf, rect, a.x, a.y, dx, dy, lw, sc, ic, pdf_array_get(ctx, le, 1));
 	}
+
+	/* SumatraPDF: a measurement shows its value (/Contents) */
+	if (n >= 2 && is_dimension_intent(ctx, annot) && *pdf_annot_contents(ctx, annot))
+		pdf_write_dimension_caption(ctx, annot, buf, rect, res, verts, n, close);
 
 	if (exp == 0)
 		pdf_dict_del(ctx, annot->obj, PDF_NAME(RD));
@@ -2536,8 +2629,81 @@ static unsigned int hex_from_color(fz_context *ctx, int n, float color[4])
 
 #endif
 
+#if FZ_ENABLE_HTML_ENGINE
+/* SumatraPDF: a caption in a script Helvetica lacks (Persian, Hebrew, ...)
+ * is laid out by the HTML engine as one dir="auto" line, centered in a w
+ * wide box whose bottom-left corner is at the origin. Like free text, a
+ * number or unit inside right-to-left text keeps its order. */
+static int is_ascii_alpha(int c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+/* SumatraPDF: each measured value ("12.50 m", "3 sq ft", "1,250.5") is
+ * wrapped in LRE .. PDF (U+202A .. U+202C), so right-to-left text around it
+ * does not turn it into "m 12.50". */
+static char *
+isolate_measure_runs(fz_context *ctx, const char *s)
+{
+	static const char lre[] = "\xE2\x80\xAA";
+	static const char pdf[] = "\xE2\x80\xAC";
+	size_t n = strlen(s);
+	char *out = fz_malloc(ctx, n * 7 + 1);
+	char *d = out;
+	size_t i = 0, j, k;
+	while (i < n)
+	{
+		int starts = s[i] >= '0' && s[i] <= '9' && (i == 0 || !is_ascii_alpha(s[i-1]));
+		if (!starts)
+		{
+			*d++ = s[i++];
+			continue;
+		}
+		j = i;
+		while (j < n && ((s[j] >= '0' && s[j] <= '9') || s[j] == '.' || s[j] == ','))
+			j++;
+		/* up to two unit words: "m", "sq m" */
+		for (k = 0; k < 2 && j + 1 < n && s[j] == ' ' && is_ascii_alpha(s[j+1]); k++)
+		{
+			j++;
+			while (j < n && is_ascii_alpha(s[j]))
+				j++;
+		}
+		memcpy(d, lre, 3); d += 3;
+		memcpy(d, s + i, j - i); d += j - i;
+		memcpy(d, pdf, 3); d += 3;
+		i = j;
+	}
+	*d = 0;
+	return out;
+}
+
+static void
+write_rich_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, pdf_obj **res, const char *text, float size, float w)
+{
+	char *isolated = isolate_measure_runs(ctx, text);
+	char *rc = NULL;
+	fz_try(ctx)
+		rc = escape_text(ctx, isolated);
+	fz_always(ctx)
+		fz_free(ctx, isolated);
+	fz_catch(ctx)
+		fz_rethrow(ctx);
+	char ds[100];
+	fz_snprintf(ds, sizeof ds, "font-family:Helvetica;font-size:%gpt;color:#000000;text-align:center;", size);
+	fz_try(ctx)
+		write_rich_content(ctx, annot, buf, res, rc, ds, size, w, size * 1.4f, 0, 0);
+	fz_always(ctx)
+		fz_free(ctx, rc);
+	fz_catch(ctx)
+		fz_rethrow(ctx);
+}
+#endif
+
+/* SumatraPDF: force_top puts the caption above the line even when it fits
+ * inline (a perimeter: the path goes on past the segment). */
 static float
-pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res, fz_point a, fz_point b)
+pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res, fz_point a, fz_point b, int force_top)
 {
 	float dx, dy, line_length;
 	fz_point co;
@@ -2549,11 +2715,21 @@ pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rec
 	int lang;
 	int top;
 	float tw;
+	int rich = 0;
 
 	fz_var(font);
 
 	fz_try(ctx)
 	{
+		/* SumatraPDF: a line drawn right to left (as shown on the page)
+		 * keeps its caption upright */
+		if (displayed_vector(ctx, annot, fz_make_point(b.x - a.x, b.y - a.y)).x < 0)
+		{
+			fz_point t = a;
+			a = b;
+			b = t;
+		}
+
 		// vector of line
 		dx = b.x - a.x;
 		dy = b.y - a.y;
@@ -2564,18 +2740,28 @@ pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rec
 		text = pdf_annot_contents(ctx, annot);
 		lang = pdf_annot_language(ctx, annot);
 		co = pdf_dict_get_point(ctx, annot->obj, PDF_NAME(CO));
-
-		font = fz_new_base14_font(ctx, "Helvetica");
-		if (!*res)
-			*res = pdf_new_dict(ctx, annot->page->doc, 1);
-		res_font = pdf_dict_put_dict(ctx, *res, PDF_NAME(Font), 1);
-		add_required_fonts(ctx, annot->page->doc, res_font, lang, font, "Helv", text);
 		size = 12;
 
-		tw = measure_string(ctx, lang, font, text) * size;
+#if FZ_ENABLE_HTML_ENGINE
+		rich = text_needs_rich_layout(ctx, text);
+#endif
+		if (rich)
+		{
+			/* the HTML engine measures; this only has to be wide enough */
+			tw = fz_utflen(text) * size * 0.75f;
+		}
+		else
+		{
+			font = fz_new_base14_font(ctx, "Helvetica");
+			if (!*res)
+				*res = pdf_new_dict(ctx, annot->page->doc, 1);
+			res_font = pdf_dict_put_dict(ctx, *res, PDF_NAME(Font), 1);
+			add_required_fonts(ctx, annot->page->doc, res_font, lang, font, "Helv", text);
+			tw = measure_string(ctx, lang, font, text) * size;
+		}
 
 		// don't inline if CP says so
-		top = 0;
+		top = force_top;
 		if (pdf_dict_get(ctx, annot->obj, PDF_NAME(CP)) == PDF_NAME(Top))
 			top = 1;
 
@@ -2611,15 +2797,29 @@ pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rec
 		}
 
 		fz_append_printf(ctx, buf, "q\n%M cm\n", &tm);
-		fz_append_string(ctx, buf, "0 g\n"); // Acrobat always draws captions in black
-		fz_append_printf(ctx, buf, "BT\n");
-		write_string(ctx, buf, lang, font, "Helv", size, text, text + strlen(text));
-		fz_append_printf(ctx, buf, "ET\n");
+#if FZ_ENABLE_HTML_ENGINE
+		if (rich)
+		{
+			/* the HTML engine sets the line lower in its box than a Tj
+			 * baseline: lift it onto tm's baseline */
+			fz_append_printf(ctx, buf, "1 0 0 1 0 %g cm\n", size * 0.2f);
+			write_rich_caption(ctx, annot, buf, res, text, size, tw);
+		}
+		else
+#endif
+		{
+			fz_append_string(ctx, buf, "0 g\n"); // Acrobat always draws captions in black
+			fz_append_printf(ctx, buf, "BT\n");
+			write_string(ctx, buf, lang, font, "Helv", size, text, text + strlen(text));
+			fz_append_printf(ctx, buf, "ET\n");
+		}
 		fz_append_printf(ctx, buf, "Q\n");
 
-		*rect = fz_include_point_in_rect(*rect, fz_make_point(tm.e - dx * tw/2, tm.f - dy * tw/2));
-		*rect = fz_include_point_in_rect(*rect, fz_make_point(tm.e + dx * tw/2, tm.f + dy * tw/2));
-		*rect = fz_expand_rect(*rect, size);
+		/* SumatraPDF: (tm.e, tm.f) is where the text starts, not its middle */
+		*rect = fz_include_point_in_rect(*rect, fz_make_point(tm.e, tm.f));
+		*rect = fz_include_point_in_rect(*rect, fz_make_point(tm.e + dx * tw, tm.f + dy * tw));
+		/* SumatraPDF: a rich caption's box reaches higher above its baseline */
+		*rect = fz_expand_rect(*rect, rich ? size * 2 : size);
 	}
 	fz_always(ctx)
 	{
