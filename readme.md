@@ -5,7 +5,7 @@ This is a fork of [SumatraPDF](https://github.com/sumatrapdfreader/sumatrapdf), 
 CBR, FB2, CHM, XPS, DjVu) reader for Windows under (A)GPLv3 license, with some code under BSD license (see AUTHORS).
 
 It adds PDF editing tools for business use, with good support for Persian and other right-to-left text. Download it
-from [Releases](https://github.com/ali80/sumatrapdf/releases).
+from [Releases](https://github.com/ali80/sumatrapdf/releases). How to use what it adds: [user docs](docs/custom/README.md).
 
 ## How this build differs
 
@@ -17,7 +17,7 @@ from [Releases](https://github.com/ali80/sumatrapdf/releases).
 - It uses the same settings file and install folder as official SumatraPDF, so it replaces an official install and
   keeps its settings.
 
-### Stamps
+### [Stamps](docs/custom/Stamps.md)
 
 - **Image stamps**, e.g. a company seal. Add them from **Stamps ▼ → Add Stamp...** or **Manage Stamps**.
 - **Text stamps** with `${date}`, `${time}`, `${user}` and `${date-fa}` (Persian calendar date) filled in when placed.
@@ -26,24 +26,24 @@ from [Releases](https://github.com/ali80/sumatrapdf/releases).
 - **Manage Stamps** adds, edits, reorders and removes stamps without editing the settings file.
 - One **Stamps ▼** toolbar button lists all stamps. Pick one, then click on the page to place it.
 
-### Persian and right-to-left text
+### [Persian and right-to-left text](docs/custom/Persian-and-RTL-text.md)
 
 - The Vazirmatn font is built in and used for Persian, Arabic and Hebrew text in free text, stamps and page marks.
 - Right-to-left lines are laid out right to left, including mixed text like "سلام اسم من ali هست".
 
 ### PDF editing, saved into the file
 
-- **Pages**: rotate, crop, insert blank pages or pages from another PDF, split.
-- **Page marks**: watermarks, headers and footers, page numbers and Bates numbering.
-- **Bookmarks**: add, rename, delete, reorder (drag and drop), indent.
-- **Measuring**: distance, perimeter and area with a set scale, as Acrobat-compatible measurement annotations.
-- **Batch Process**: apply a stamp, page marks, compression or OCR to many PDFs at once (also `-batch` on the command
-  line). OCR needs Tesseract language files; see [Batch Process](docs/website-pending/Batch-Process.md).
+- **[Pages](docs/custom/Page-tools.md)**: rotate, crop, insert blank pages or pages from another PDF, split.
+- **[Page marks](docs/custom/Page-marks.md)**: watermarks, headers and footers, page numbers and Bates numbering.
+- **[Bookmarks](docs/custom/Bookmark-editing.md)**: add, rename, delete, reorder (drag and drop), indent.
+- **[Measuring](docs/custom/Measuring.md)**: distance, perimeter and area with a set scale, as Acrobat-compatible measurement annotations.
+- **[Batch Process](docs/custom/Batch-Process.md)**: apply a stamp, page marks, compression or OCR to many PDFs at once (also `-batch` on the command
+  line). OCR needs Tesseract language files.
 
 ### Interface
 
-- **Dark Mode** (moon button): dark window and dark pages together, photos kept as they are.
-- **Customize Toolbar** (right-click the toolbar): choose and order the buttons, any command included.
+- **[Dark Mode](docs/custom/Dark-mode.md)** (moon button): dark window and dark pages together, photos kept as they are.
+- **[Customize Toolbar](docs/custom/Customize-toolbar.md)** (right-click the toolbar): choose and order the buttons, any command included.
 - Quick highlighter, ink and free text buttons, and the current zoom, on the main toolbar.
 - Flatter tabs: the selected tab gets an accent bar.
 
