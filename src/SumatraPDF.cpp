@@ -10292,20 +10292,22 @@ static Annotation* InsertStamp(MainWindow* win, WindowTab* tab, DisplayModel* dm
     return res;
 }
 
-// Copy an image to <app data>\stamps and save it as a Stamps entry named after
-// the file, e.g. "Company Seal.png" becomes stamp "Company Seal".
-static Stamp* AddStampFromImage(Str srcPath) {
+// Copy an image to <app data>\stamps for a new stamp. Returns the path relative
+// to the app data dir ("stamps\Company Seal.png"), empty if it isn't an image,
+// and in *widthOut the width it starts at (0: its own size).
+TempStr ImportStampImageTemp(Str srcPath, int* widthOut) {
     Pixmap* pix = LoadStampImage(srcPath);
     if (!pix) {
-        return nullptr;
+        return {};
     }
     float xres = pix->xres > 0 ? pix->xres : 96.f;
     float naturalDx = (float)pix->width * 72.f / xres;
     FreePixmap(pix);
+    *widthOut = naturalDx > kNewStampMaxDx ? (int)kNewStampMaxDx : 0;
 
     TempStr dir = GetPathInAppDataDirTemp(StrL(kStampsDirName));
     if (!dir::CreateAll(dir)) {
-        return nullptr;
+        return {};
     }
 
     // don't overwrite a stamp saved earlier from a file with the same name
@@ -10316,13 +10318,23 @@ static Stamp* AddStampFromImage(Str srcPath) {
         fileName = fmt("%s %d%s", name, i, ext);
     }
     if (!file::Copy(path::JoinTemp(dir, fileName), srcPath, true)) {
+        return {};
+    }
+    return path::JoinTemp(StrL(kStampsDirName), fileName);
+}
+
+// Save an image as a Stamps entry named after the file, e.g. "Company Seal.png"
+// becomes stamp "Company Seal".
+static Stamp* AddStampFromImage(Str srcPath) {
+    int width = 0;
+    TempStr relPath = ImportStampImageTemp(srcPath, &width);
+    if (len(relPath) == 0) {
         return nullptr;
     }
-
     auto* st = AllocStruct<Stamp>();
-    st->name = str::Dup(path::GetPathNoExtTemp(fileName));
-    st->image = str::Dup(path::JoinTemp(StrL(kStampsDirName), fileName));
-    st->width = naturalDx > kNewStampMaxDx ? (int)kNewStampMaxDx : 0;
+    st->name = str::Dup(path::GetPathNoExtTemp(path::GetBaseNameTemp(relPath)));
+    st->image = str::Dup(relPath);
+    st->width = width;
     if (!gSettings->stamps) {
         gSettings->stamps = new Vec<Stamp*>();
     }
@@ -12635,6 +12647,12 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (!engine || !EngineSupportsAnnotations(engine)) {
                 return 0;
             }
+            // from the toolbar, palette or a shortcut there is no point yet:
+            // the next click on the page places it (Esc cancels)
+            if (lp == 0 && !isAnnotationPlacementCommit) {
+                StartAnnotationPlacement(win, invokedCmdId);
+                return 0;
+            }
             // Float from a Stamps entry, Int from a [CmdInsertStamp ... width=N] definition
             CommandArg* widthArg = GetCommandArg(cmd, kCmdArgWidth);
             float width = 0;
@@ -12686,6 +12704,32 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             ToggleLightDarkTheme();
             ScheduleSaveSettings();
             break;
+
+        case CmdStampsMenu: {
+            // under its toolbar button; from the palette, at the cursor
+            Rect rc = GetToolbarButtonScreenRect(win, CmdStampsMenu);
+            Point pt = rc.IsEmpty() ? HwndGetCursorPos(HWND_DESKTOP) : Point{rc.x, rc.y + rc.dy};
+            ShowStampsMenu(win, pt);
+        } break;
+
+        case CmdManageStamps:
+            ShowManageStampsDialog(win);
+            break;
+
+        case CmdCustomizeToolbar:
+            ShowCustomizeToolbarDialog(win);
+            break;
+
+        case CmdToggleDarkMode: {
+            // the dark theme with pages recolored to it (photos kept as-is), or
+            // back to the light theme with the documents' own colors
+            bool goDark = IsLightColor(ThemeWindowBackgroundColor());
+            auto docColors = goDark ? DocumentColorsFollowTheme::Smart : DocumentColorsFollowTheme::Off;
+            SetDocumentColorsFollowTheme(docColors);
+            ToggleLightDarkTheme();
+            UpdateDocumentColors();
+            ScheduleSaveSettings();
+        } break;
 
         case CmdToggleEditPDF:
             TogglePdfAnnotationsToolbar(win);

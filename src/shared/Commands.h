@@ -381,8 +381,12 @@ enum {
     CmdMeasureSetScale = 575,
     CmdMeasureCalibrate = 576,
     CmdBatchProcess = 577,
+    CmdToggleDarkMode = 578,
+    CmdManageStamps = 579,
+    CmdCustomizeToolbar = 580,
+    CmdStampsMenu = 581,
 
-    CmdLast = 577,
+    CmdLast = 581,
     CmdFirstCustom = CmdLast + 100,
 
     // aliases, at the end to not mess ordering

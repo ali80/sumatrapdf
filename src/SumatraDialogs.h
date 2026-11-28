@@ -69,6 +69,10 @@ PdfMarkAnchor MarkAnchorFromPref(Str s, PdfMarkAnchor def);
 
 // Batch Process (BatchProcess.cpp)
 void ShowBatchProcessDialog(MainWindow* win);
+void ShowManageStampsDialog(MainWindow* win);
+TempStr StampsDialogTestTemp(Str action, int* exitCodeOut);
+void ShowCustomizeToolbarDialog(MainWindow* win);
+TempStr ToolbarDialogTestTemp(Str action, int* exitCodeOut);
 int RunBatchFromCmdLine(const Flags& flags);
 void ResetPageGridToDefaults();
 TempStr PageGridStateTemp();

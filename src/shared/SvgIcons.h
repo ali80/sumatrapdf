@@ -63,6 +63,8 @@ extern const char* gIconAnnotInk;
 extern const char* gIconAnnotRedact;
 extern const char* gIconApplyRedactions;
 extern const char* gIconAnnotStamp;
+extern const char* gIconMoon;
+extern const char* gIconSun;
 extern const char* gIconAnnotCaret;
 extern const char* gIconAnnotFileAttachment;
 extern const char* gIconTrash;

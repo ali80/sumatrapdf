@@ -433,15 +433,69 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {gIconZoomIn, CmdZoomIn, TrN("Zoom In")},
     {nullptr, 0, {}}, // separator
     {gIconSearch, CmdFindFirst, TrN("Find")},
+    {gIconMoon, CmdToggleDarkMode, TrN("Dark Mode")},
     {nullptr, 0, {}}, // separator
     // one-click tools; hidden while the Edit PDF row (which has them all) is shown
     {gIconAnnotHighlightBrush, CmdAnnotationHighlightBrush, TrN("Highlighter: select text to highlight it")},
     {gIconAnnotInk, CmdCreateAnnotInk, TrN("Ink")},
     {gIconAnnotFreeText, CmdCreateAnnotFreeText, TrN("Free Text")},
+    {gIconAnnotStamp, CmdStampsMenu, TrN("Stamps")},
     {gIconEditAnnotations, CmdToggleEditPDF, TrN("Edit PDF")},
 };
 
 constexpr int kButtonsCount = dimof(gToolbarButtons);
+
+// buttons not on the standard toolbar that Customize Toolbar offers with an
+// icon; any other command can be added as a text button
+static ToolbarButtonInfo gExtraToolbarButtons[] = {
+    {gIconSave, CmdSaveAnnotations, TrN("Save")},
+    {gIconSaveToNewFile, CmdSaveAnnotationsNewFile, TrN("Save As New File")},
+    {gIconUndo, CmdUndo, TrN("Undo")},
+    {gIconRedo, CmdRedo, TrN("Redo")},
+    {gIconCommandPalette, CmdCommandPalette, TrN("Command Palette")},
+    {gIconSidebarBookmarks, CmdToggleBookmarks, TrN("Bookmarks")},
+    {gIconFindAnnotation, CmdFindAnnotation, TrN("Find Annotation")},
+    {gIconMeasure, CmdMeasureDistance, TrN("Measure Distance")},
+    {gIconHome, CmdGoToHomePage, TrN("Home")},
+    {gIconCopy, CmdCopySelection, TrN("Copy")},
+    {gIconArrowsDiagonal, CmdToggleFullscreen, TrN("Fullscreen")},
+};
+
+int DefaultToolbarButtons(const ToolbarButtonInfo** out) {
+    *out = gToolbarButtons;
+    return kButtonsCount;
+}
+
+int ExtraToolbarButtons(const ToolbarButtonInfo** out) {
+    *out = gExtraToolbarButtons;
+    return dimofi(gExtraToolbarButtons);
+}
+
+// The button for a command in ToolbarCustomLayout: a built-in or extra one with
+// its icon, else a text button with the command's name. False for no command.
+bool ToolbarButtonForCmd(int cmdId, ToolbarButtonInfo* out) {
+    if (cmdId <= 0 || cmdId == CmdNone || cmdId > CmdLast) {
+        return false;
+    }
+    for (const ToolbarButtonInfo& tbi : gToolbarButtons) {
+        if (tbi.cmdId == cmdId) {
+            *out = tbi;
+            return true;
+        }
+    }
+    for (const ToolbarButtonInfo& tbi : gExtraToolbarButtons) {
+        if (tbi.cmdId == cmdId) {
+            *out = tbi;
+            return true;
+        }
+    }
+    Str desc = GetCommandDescription(cmdId);
+    if (len(desc) == 0) {
+        return false;
+    }
+    *out = {nullptr, cmdId, desc, {}, true};
+    return true;
+}
 
 // The built-in buttons actually on the toolbar, which is gToolbarButtons unless
 // ToolbarCustomLayout asks for a different set / order (issue #5095). A layout
@@ -503,19 +557,12 @@ void PopulateToolbarLayout() {
             addButton({nullptr, PageInfoId, {}});
             continue;
         }
-        int cmdId = GetCommandIdByName(tok);
-        const ToolbarButtonInfo* found = nullptr;
-        for (int i = 0; i < kButtonsCount && cmdId != CmdNone; i++) {
-            if (gToolbarButtons[i].cmdId == cmdId) {
-                found = &gToolbarButtons[i];
-                break;
-            }
-        }
-        if (!found) {
-            logf("ToolbarCustomLayout: no built-in toolbar button for '%s'\n", tok);
+        ToolbarButtonInfo tbi;
+        if (!ToolbarButtonForCmd(GetCommandIdByName(tok), &tbi)) {
+            logf("ToolbarCustomLayout: no command '%s'\n", tok);
             continue;
         }
-        addButton(*found);
+        addButton(tbi);
     }
     if (gLayoutButtonsCount == 0) {
         logf("ToolbarCustomLayout: nothing usable in '%s', using the standard layout\n", setting);

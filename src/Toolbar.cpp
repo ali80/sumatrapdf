@@ -813,6 +813,14 @@ static void ApplyToolbarItemColors(VirtCtrl* w) {
     }
 }
 
+// the Dark Mode button shows a sun while the UI is dark: a click goes light
+static Str ToolbarButtonSvg(const ToolbarButtonInfo& bi) {
+    if (bi.cmdId == CmdToggleDarkMode && !IsLightColor(ThemeWindowBackgroundColor())) {
+        return Str(gIconSun);
+    }
+    return bi.svgIcon ? bi.svgIcon : Str(bi.icon);
+}
+
 static void RefreshToolbarIcons(MainWindow* win) {
     ToolbarVirt* tb = win->toolbarVirt;
     if (!tb) {
@@ -832,7 +840,7 @@ static void RefreshToolbarIcons(MainWindow* win) {
         if (!HasToolbarButtonContent(bi)) {
             continue;
         }
-        Str svg = bi.svgIcon ? bi.svgIcon : Str(bi.icon);
+        Str svg = ToolbarButtonSvg(bi);
         ib->pixmap = GetCachedPixmapForSvg(svg, sz, sz, fg, TbBgColor());
         ib->pixmapDisabled = GetCachedPixmapForSvg(svg, sz, sz, dis, TbBgColor());
     }
@@ -2691,8 +2699,8 @@ static void BuildToolbarLayout(MainWindow* win) {
         } else {
             auto* ib = new VirtIconButton();
             ib->padding = {cyPad, iconPad, cyPad, iconPad};
-            ib->hasDropdown = (bi.cmdId == CmdToggleReadAloud);
-            Str svg = bi.svgIcon ? bi.svgIcon : Str(bi.icon);
+            ib->hasDropdown = (bi.cmdId == CmdToggleReadAloud) || (bi.cmdId == CmdStampsMenu);
+            Str svg = ToolbarButtonSvg(bi);
             ib->pixmap = GetCachedPixmapForSvg(svg, tb->iconSize, tb->iconSize, fg, TbBgColor());
             ib->pixmapDisabled = GetCachedPixmapForSvg(svg, tb->iconSize, tb->iconSize, dis, TbBgColor());
             w = ib;
@@ -3090,6 +3098,13 @@ static void OnToolbarNativeMsg(MainWindow* win, VirtHostNativeMsg* ev) {
                 ev->didHandle = OnCaptionDrag(win, ev);
             }
             return;
+        case WM_RBUTTONUP: {
+            Point pt{GET_X_LPARAM(ev->lp), GET_Y_LPARAM(ev->lp)};
+            ShowToolbarContextMenu(win, HwndMapWindowPoint(ev->host->native, HWND_DESKTOP, pt));
+            ev->didHandle = true;
+            ev->res = 0;
+            return;
+        }
     }
 }
 

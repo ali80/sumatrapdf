@@ -388,6 +388,10 @@ const commandsRaw = [
     "CmdMeasureSetScale", "Set Measurement Scale...",
     "CmdMeasureCalibrate", "Calibrate Measurement Scale",
     "CmdBatchProcess", "Batch Process...",
+    "CmdToggleDarkMode", "Dark Mode",
+    "CmdManageStamps", "Manage Stamps...",
+    "CmdCustomizeToolbar", "Customize Toolbar...",
+    "CmdStampsMenu", "Stamps",
 ];
 
 // removed slots are dropped: nothing outside the generators should see them

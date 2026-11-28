@@ -701,6 +701,11 @@ enum class ControlCmd : u16 {
     // [fromNo, toNo, pos, mode]: drags a bookmark in the bookmarks tree, see
     // TocDragResultTemp()
     TestTocDrag = 152,
+    // [action]: opens Manage Stamps if needed, applies the action and dumps it,
+    // see StampsDialogTestTemp()
+    TestStampsDialog = 153,
+    // [action]: the same for Customize Toolbar, see ToolbarDialogTestTemp()
+    TestToolbarDialog = 154,
 };
 
 static_assert((u16)ControlCmd::Quit == (u16)ControlFrameCmd::Quit);
@@ -1427,6 +1432,28 @@ static void ExecuteControlRequest(ControlRequest* req) {
         case ControlCmd::TestDocumentSignatures: {
             int exitCode = 0;
             Str res = DocumentSignaturesResultTemp(&exitCode);
+            AppendTestResult(req, exitCode, res);
+            break;
+        }
+
+        case ControlCmd::TestStampsDialog:
+        case ControlCmd::TestToolbarDialog: {
+            if (len(gWindows) == 0 || !gWindows[0]) {
+                AppendTestResult(req, 2, StrL("NOTREADY no-window"));
+                break;
+            }
+            bool isStamps = (ControlCmd)req->cmd == ControlCmd::TestStampsDialog;
+            Str action = StringArg(req, 0);
+            if (str::Eq(action, StrL("open"))) {
+                if (isStamps) {
+                    ShowManageStampsDialog(gWindows[0]);
+                } else {
+                    ShowCustomizeToolbarDialog(gWindows[0]);
+                }
+                action = {};
+            }
+            int exitCode = 0;
+            Str res = isStamps ? StampsDialogTestTemp(action, &exitCode) : ToolbarDialogTestTemp(action, &exitCode);
             AppendTestResult(req, exitCode, res);
             break;
         }

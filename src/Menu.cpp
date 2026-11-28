@@ -407,6 +407,55 @@ static void AppendStampsToMenu(HMENU m) {
     AppendMenuW(m, MF_POPUP | MF_ENABLED, (UINT_PTR)sub, ToWStrTemp(Tr("Insert Stam&p")).s);
 }
 
+// Runs a small popup menu of commands at screenPt, owner-drawn like the others.
+static void TrackCommandsMenu(MainWindow* win, HMENU popup, Point screenPt) {
+    MarkMenuOwnerDraw(popup);
+    int cmdId =
+        TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, 0, win->hwndFrame, nullptr);
+    FreeMenuOwnerDrawInfoData(popup);
+    DestroyMenu(popup);
+    if (cmdId > 0 && IsMainWindowValidAndNotClosing(win)) {
+        // lp 0: a stamp then waits for a click on the page
+        HwndSendCommand(win->hwndFrame, cmdId);
+    }
+}
+
+static void AppendMenuCmd(HMENU m, int cmdId, Str title, bool enabled) {
+    TempStr s = AppendAccelKeyToMenuStringTemp(trans::GetTranslation(title), cmdId);
+    AppendMenuW(m, MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED), (UINT_PTR)cmdId, CWStrTemp(s));
+}
+
+// The toolbar's Stamps button: every stamp, then Add Stamp / Manage Stamps.
+// One button for all of them keeps the toolbar short.
+void ShowStampsMenu(MainWindow* win, Point screenPt) {
+    if (!IsMainWindowValidAndNotClosing(win)) {
+        return;
+    }
+    DisplayModel* dm = win->AsFixed();
+    bool canStamp = dm && EngineSupportsAnnotations(dm->GetEngine());
+    HMENU popup = CreatePopupMenu();
+    Vec<CustomCommand*> cmds;
+    GetCommandsWithOrigId(cmds, CmdInsertStamp);
+    AppendCommandsToMenu(popup, cmds, canStamp);
+    if (len(cmds) == 0) {
+        AppendMenuW(popup, MF_STRING | MF_GRAYED, 0, ToWStrTemp(Tr("No stamps yet")).s);
+    }
+    AppendMenuW(popup, MF_SEPARATOR, kMenuSeparatorID, nullptr);
+    AppendMenuCmd(popup, CmdAddStamp, StrL("Add Stamp..."), canStamp);
+    AppendMenuCmd(popup, CmdManageStamps, StrL("Manage Stamps..."), true);
+    TrackCommandsMenu(win, popup, screenPt);
+}
+
+// right-click on the toolbar
+void ShowToolbarContextMenu(MainWindow* win, Point screenPt) {
+    HMENU popup = CreatePopupMenu();
+    AppendMenuCmd(popup, CmdCustomizeToolbar, StrL("Customize Toolbar..."), true);
+    AppendMenuCmd(popup, CmdManageStamps, StrL("Manage Stamps..."), true);
+    AppendMenuW(popup, MF_SEPARATOR, kMenuSeparatorID, nullptr);
+    AppendMenuCmd(popup, CmdToggleDarkMode, StrL("Dark Mode"), true);
+    TrackCommandsMenu(win, popup, screenPt);
+}
+
 static void AppendExternalViewersToMenu(HMENU menuFile, Str filePath) {
     if (!CanAccessDisk() || (filePath && !file::Exists(filePath))) {
         return;

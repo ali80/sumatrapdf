@@ -387,6 +387,10 @@ const CommandInfo gCommands[] = {
     {CmdMeasureSetScale, "CmdMeasureSetScale\0", StrL("Set Measurement Scale...")},
     {CmdMeasureCalibrate, "CmdMeasureCalibrate\0", StrL("Calibrate Measurement Scale")},
     {CmdBatchProcess, "CmdBatchProcess\0", StrL("Batch Process...")},
+    {CmdToggleDarkMode, "CmdToggleDarkMode\0", StrL("Dark Mode")},
+    {CmdManageStamps, "CmdManageStamps\0", StrL("Manage Stamps...")},
+    {CmdCustomizeToolbar, "CmdCustomizeToolbar\0", StrL("Customize Toolbar...")},
+    {CmdStampsMenu, "CmdStampsMenu\0", StrL("Stamps")},
 };
 const int gCommandsCount = dimofi(gCommands);
 

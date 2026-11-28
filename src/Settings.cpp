@@ -1100,7 +1100,7 @@ static const char* gEnumSettingsTranslateEngine[] = {
     "", "Google", "DeepL", "Grok Build", "Claude Code", "OpenAI Codex", "Antigravity", nullptr};
 static const FieldInfo gSettingsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-1.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-2.html"},
     {(size_t)-1, SettingType::Comment, 0},
     {offsetof(Settings, defaultDisplayMode), SettingType::String, (intptr_t)"automatic", false,
      gEnumSettingsDefaultDisplayMode, nullptr},
@@ -1448,11 +1448,12 @@ const StructInfo gSettingsInfo = {
     "all three values. Shift+I (Invert Colors) is separate: it swaps the page colors for the session whatever this is "
     "set to\0if both the favorites and the bookmarks part of the sidebar are visible, this is the height of the "
     "bookmarks (table of contents) part, in screen pixels\0if the sidebar's middle panel is visible, this is its "
-    "height, in screen pixels\0the toolbar's built-in buttons, in the order you want them, e.g. CmdOpenFile CmdPrint "
-    "PageInfo | CmdFindFirst. Leave a button out to hide it. | is a separator and PageInfo is the page number box. "
-    "Empty (the default) means the standard layout. Buttons you added yourself (see Shortcuts) still come last\0if "
-    "true, the toolbar has a Read Aloud button (with a drop-down for voice, speed and what to read). Read Aloud is "
-    "still reachable from the Read Aloud menu when this is false\0size of the toolbar icons in pixels at 100% display "
+    "height, in screen pixels\0the toolbar's buttons, in the order you want them, e.g. CmdOpenFile CmdPrint PageInfo | "
+    "CmdFindFirst. Leave a button out to hide it; any command adds a button (with its icon if it has one, else its "
+    "name). Settings / Customize Toolbar edits this. | is a separator and PageInfo is the page number box. Empty (the "
+    "default) means the standard layout. Buttons you added yourself (see Shortcuts) still come last\0if true, the "
+    "toolbar has a Read Aloud button (with a drop-down for voice, speed and what to read). Read Aloud is still "
+    "reachable from the Read Aloud menu when this is false\0size of the toolbar icons in pixels at 100% display "
     "scaling (8-64); the toolbar itself is a few pixels taller\0font name for bookmarks and favorites tree views. "
     "automatic means Windows default\0font size for bookmarks and favorites tree views, in pixels; 0 means the Windows "
     "default. Not scaled by the display scaling\0overrides the font size used for menus, toolbar and dialogs, in "

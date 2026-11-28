@@ -559,6 +559,18 @@ MenuDef menuDefSettings[] = {
         (UINT_PTR)menuDefThemes,
     },
     {
+        TrN("&Dark Mode"),
+        CmdToggleDarkMode,
+    },
+    {
+        TrN("&Customize Toolbar..."),
+        CmdCustomizeToolbar,
+    },
+    {
+        TrN("Manage &Stamps..."),
+        CmdManageStamps,
+    },
+    {
         {},
         0,
     },
@@ -1200,6 +1212,10 @@ MenuDef menuDefDocumentOperations[] = {
         CmdAddStamp,
     },
     {
+        TrN("Manage Stamps..."),
+        CmdManageStamps,
+    },
+    {
         TrN("Sign Document..."),
         CmdSignDocument,
     },
@@ -1497,6 +1513,10 @@ MenuDef menuDefCreateAnnotUnderCursor[] = {
     {
         TrN("A&dd Stamp..."),
         CmdAddStamp,
+    },
+    {
+        TrN("&Manage Stamps..."),
+        CmdManageStamps,
     },
     {
         TrN("&Caret"),

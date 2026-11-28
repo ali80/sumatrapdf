@@ -291,6 +291,8 @@ function sumatrapdf_files()
     "PageGridDialog.*",
     "PageGridDialogCommon.*",
     "PageMarksDialog.*",
+    "StampsDialog.*",
+    "ToolbarDialog.*",
     "BatchProcess.*",
     "Measure.*",
     "SignDocumentDialog.*",

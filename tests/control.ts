@@ -166,6 +166,10 @@ export enum ControlCommand {
   // [fromNo, toNo, pos, mode]: drags a bookmark in the bookmarks tree; pos 0
   // before, 1 after, 2 onto, 3 above, 4 below; mode drop / hold / finish / esc / mouse
   TestTocDrag = 152,
+  // [action]: Manage Stamps: "open", "add-text", "select:<n>", "set-name:<s>", "set-text:<s>", "locked:<0|1>", "delete", "save"
+  TestStampsDialog = 153,
+  // [action]: Customize Toolbar: "open", "filter:<s>", "add:<CmdName>", "remove:<n>", "reset", "save"
+  TestToolbarDialog = 154,
 }
 
 export type ControlArg = number | string | Uint8Array | ControlArg[];

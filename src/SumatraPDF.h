@@ -345,6 +345,7 @@ void ShowFileInFolder(MainWindow* win, Str path);
 void SmartZoom(MainWindow* win, float factor, Point* pt, bool smartZoom);
 TempStr GetSumatraDataDirTemp();
 TempStr PickImageFilePathTemp(HWND hwnd);
+TempStr ImportStampImageTemp(Str srcPath, int* widthOut);
 struct Annotation;
 struct Stamp;
 enum class PdfMarkAnchor;

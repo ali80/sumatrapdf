@@ -36,6 +36,9 @@ int OriginalCommandId(int cmdId);
 TempStr ToolbarTipTemp(int cmdId, Str tip, bool translate);
 int ToolbarModeForWindow(MainWindow* win);
 void PopulateCustomToolbarButtons();
+int DefaultToolbarButtons(const ToolbarButtonInfo** out);
+int ExtraToolbarButtons(const ToolbarButtonInfo** out);
+bool ToolbarButtonForCmd(int cmdId, ToolbarButtonInfo* out);
 int HoverPyramidTopRow(int n);
 struct ZoomHoverLevel {
     float zoom;

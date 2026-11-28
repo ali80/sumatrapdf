@@ -877,6 +877,32 @@ void SaveSettingsNow() {
     SaveSettings();
 }
 
+// Commands and accelerators made from settings (Shortcuts, Stamps, ...).
+void RecreateCustomCommands() {
+    FreeCustomCommands();
+    // Note: some are also created in ReCreateSumatraAcceleratorTable()
+    CreateZoomCommands();
+    CreateThemeCommands();
+    CreateExternalViewersCommands();
+    CreateSelectionHandlerCommands();
+    CreateTextSnippetCommands();
+#if !defined(SUMATRA_NG)
+    CreateStampCommands();
+#endif
+    CreateCustomShortcuts();
+
+    FreeAcceleratorTables();
+    CreateSumatraAcceleratorTable();
+}
+
+// After a dialog edits Stamps, Shortcuts or the toolbar layout in gSettings:
+// rebuild what is made from them and save.
+void ApplyCommandSettingsChange() {
+    RecreateCustomCommands();
+    ApplySettingsToOpenWindows();
+    ScheduleSaveSettings();
+}
+
 bool LoadSettings() {
     ReportIf(gSettings);
 
@@ -1032,22 +1058,7 @@ bool LoadSettings() {
     ResetCachedFonts();
 #endif
 
-    // re-create commands
-    FreeCustomCommands();
-    // Note: some are also created in ReCreateSumatraAcceleratorTable()
-    CreateZoomCommands();
-    CreateThemeCommands();
-    CreateExternalViewersCommands();
-    CreateSelectionHandlerCommands();
-    CreateTextSnippetCommands();
-#if !defined(SUMATRA_NG)
-    CreateStampCommands();
-#endif
-    CreateCustomShortcuts();
-
-    // re-create accelerators
-    FreeAcceleratorTables();
-    CreateSumatraAcceleratorTable();
+    RecreateCustomCommands();
 
     SetCurrentThemeFromSettings();
     ApplySettingsToOpenWindows();

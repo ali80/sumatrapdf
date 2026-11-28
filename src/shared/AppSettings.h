@@ -31,6 +31,8 @@ void ReloadDeferredSettings();
 void ApplySettingsToOpenWindows();
 void CleanUpSettings();
 void CreateStampCommand(Stamp* st);
+void RecreateCustomCommands();
+void ApplyCommandSettingsChange();
 void RegisterSettingsForFileChanges();
 void UnregisterSettingsForFileChanges();
 int GetAppFontSize();

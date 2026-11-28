@@ -116,6 +116,7 @@ AnnotPlacementKind PlacementKindFromCommand(int cmdId) {
         case CmdCreateAnnotFreeText:
             return AnnotPlacementKind::FreeText;
         case CmdCreateAnnotStamp:
+        case CmdInsertStamp:
             return AnnotPlacementKind::Stamp;
         case CmdCreateAnnotCaret:
             return AnnotPlacementKind::Caret;

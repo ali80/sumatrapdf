@@ -884,6 +884,12 @@
     <ClCompile Include="..\src\BatchProcess.cpp">
       <Filter>src</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\StampsDialog.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\ToolbarDialog.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\PageMarksDialog.cpp">
       <Filter>src</Filter>
     </ClCompile>

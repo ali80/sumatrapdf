@@ -232,6 +232,8 @@ static const i32 removeIfNoPrefsPerms[] = {
     CmdSumatraOnline,
     CmdDebugSaveSettings,
     CmdAddStamp,
+    CmdManageStamps,
+    CmdCustomizeToolbar,
     0,
 };
 
@@ -489,7 +491,8 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
     }
 #if defined(SUMATRA_NG)
     // stamps and annotation locking are not ported to ng yet
-    if (cmdId == CmdAddStamp || cmdId == CmdToggleAnnotationLock) {
+    if (cmdId == CmdAddStamp || cmdId == CmdToggleAnnotationLock || cmdId == CmdToggleDarkMode ||
+        cmdId == CmdManageStamps || cmdId == CmdCustomizeToolbar || cmdId == CmdStampsMenu) {
         return CommandVisibility::Hide;
     }
 #endif

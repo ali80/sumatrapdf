@@ -2068,8 +2068,9 @@ const globalPrefs: Field[] = [
     "ToolbarCustomLayout",
     Str,
     "",
-    "the toolbar's built-in buttons, in the order you want them, e.g. " +
-      "CmdOpenFile CmdPrint PageInfo | CmdFindFirst. Leave a button out to hide it. " +
+    "the toolbar's buttons, in the order you want them, e.g. " +
+      "CmdOpenFile CmdPrint PageInfo | CmdFindFirst. Leave a button out to hide it; any command " +
+      "adds a button (with its icon if it has one, else its name). Settings / Customize Toolbar edits this. " +
       "| is a separator and PageInfo is the page number box. Empty (the default) means " +
       "the standard layout. Buttons you added yourself (see Shortcuts) still come last",
   ).ver("3.7"),
