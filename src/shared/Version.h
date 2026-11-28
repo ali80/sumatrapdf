@@ -46,3 +46,6 @@
 // marks this fork in the title bar and About, so it can't be mistaken for the
 // official build. kAppName stays: it names the settings, install and registry
 #define kBuildTag "custom"
+// who builds this fork and where, for About
+#define kBuildBy "ali80"
+#define kForkURL "https://github.com/ali80/sumatrapdf"

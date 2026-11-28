@@ -168,6 +168,9 @@ struct AboutRow {
 };
 
 static AboutRow gAboutRows[] = {
+    // this fork first: who builds it and what it changes (the readme's section)
+    {StrL("custom build"), StrL("by " kBuildBy), StrL(kForkURL)},
+    {StrL("changes"), StrL("How this build differs"), StrL(kForkURL "#how-this-build-differs")},
     {StrL("manual"), StrL("SumatraPDF manual"), StrL("https://www.sumatrapdfreader.org/docs/SumatraPDF-documentation")},
     {StrL("version history"), StrL("What's new"), StrL("https://www.sumatrapdfreader.org/docs/Version-history")},
     {StrL("website"), StrL("SumatraPDF website"), Str(kWebsiteURL)},
@@ -175,10 +178,9 @@ static AboutRow gAboutRows[] = {
     {StrL("licenses"), StrL("Various Open Source"),
      StrL("https://github.com/sumatrapdfreader/sumatrapdf/blob/master/AUTHORS")},
 #ifdef GIT_COMMIT_ID_STR
-    {StrL("last change"), StrL("git commit " GIT_COMMIT_ID_STR),
-     StrL("https://github.com/sumatrapdfreader/sumatrapdf/commit/" GIT_COMMIT_ID_STR)},
+    {StrL("last change"), StrL("git commit " GIT_COMMIT_ID_STR), StrL(kForkURL "/commit/" GIT_COMMIT_ID_STR)},
 #endif
-    {StrL("more software by me"), StrL("Sumatra File Manager"), StrL("https://sumatrafilemanager.com")},
+    {StrL("more by SumatraPDF's author"), StrL("Sumatra File Manager"), StrL("https://sumatrafilemanager.com")},
     {{}, StrL("Sumatra File Manager Online"), StrL("https://online.sumatrafilemanager.com")},
     {{}, {}, {}}};
 
